@@ -34,7 +34,7 @@ header h1 { font-size: 15px; margin: 0 6px 0 0; }
 .fresh.err { color: var(--red); }
 #banner { display: none; background: var(--amber); color: #000; padding: 4px 16px; font-size: 12px; }
 main { padding: 12px 16px 40px; }
-.board { display: grid; grid-template-columns: repeat(5, minmax(200px, 1fr)) 12px minmax(200px, 1fr);
+.board { display: grid; grid-template-columns: repeat(6, minmax(190px, 1fr)) 12px minmax(190px, 1fr);
   gap: 10px; align-items: start; overflow-x: auto; }
 .divider { border-left: 1px dashed var(--line); align-self: stretch; margin-left: 5px; }
 .lane { background: var(--chip); border-radius: 10px; display: flex; flex-direction: column;
@@ -117,6 +117,7 @@ details.fold > summary { cursor: pointer; font-size: 11px; text-transform: upper
   <span class="count" id="c-waiting"></span>
   <span class="count" id="c-ticket"></span>
   <span class="fresh" id="fresh"></span>
+  <button class="btn" id="linear-refresh" title="Sync Linear now (takes about a minute)">Refresh Linear</button>
   <button class="btn" id="readall">Mark all read</button>
 </header>
 <div id="toast"></div>
@@ -125,7 +126,7 @@ details.fold > summary { cursor: pointer; font-size: 11px; text-transform: upper
 "use strict";
 // Left to right in the order a PR usually moves; review requests (other people's PRs) last.
 const LANES = [
-  ["draft", "Drafts"], ["waiting", "Waiting on others"], ["needs_you", "Needs you"],
+  ["not_started", "Not started"], ["draft", "Drafts"], ["needs_you", "Needs you"], ["waiting", "Waiting on others"],
   ["ready", "Ready to merge"], ["done", "Done (3 days)"], ["reviews", "Review requests"],
 ];
 const EXTRA_LANES = [["snoozed", "Snoozed"], ["archived", "Archived"]];
@@ -224,6 +225,8 @@ function card(w) {
     el("span", { class: "status", text: w.linear_status || ago(w.updated_at) }));
   const c = el("div", { class: `card${w.unread ? " unread" : ""}`, "data-key": w.key }, top);
   for (const pr of w.prs) c.append(prRow(pr));
+  if (!w.prs.some(p => p.state === "open") && w.linear_status)
+    c.append(el("div", { class: "pr", text: w.prs.length ? "No open PR (the ticket is still open in Linear)" : `No PRs yet${w.linear_priority && w.linear_priority !== "No priority" ? ` · ${w.linear_priority} priority` : ""}` }));
   if (w.events.length) {
     const open = expanded.has(w.key);
     c.append(eventList(open ? w.events : w.events.slice(0, 3), !w.key.startsWith("pr:")));
@@ -272,7 +275,8 @@ function miniCard(w, laneId) {
   const open = w.prs.filter(p => p.state === "open");
   const sig = el("span", { class: "sig" });
   for (const p of open) sig.append(el("span", { class: `dot ${p.ci}`, title: `${shortRef(p)}: CI ${p.ci.toLowerCase()}` }));
-  if (!open.length) sig.append(`${w.prs.length} merged`);
+  if (!w.prs.length) sig.append(w.linear_priority && w.linear_priority !== "No priority" ? w.linear_priority : "no PRs yet");
+  else if (!open.length) sig.append(w.linear_status ? `${w.prs.length} merged · no open PR` : `${w.prs.length} merged`);
   else if (open.length > 1) sig.append(`${open.length} PRs`);
   const threads = open.reduce((n, p) => n + (p.unresolved || 0), 0);
   if (threads) sig.append(el("span", { class: "bad", text: `💬 ${threads}`, title: "unresolved review threads waiting on you" }));
@@ -331,9 +335,10 @@ function render(s) {
   setCount("c-waiting", (by.waiting || []).length, "waiting", false);
   setCount("c-ticket", s.workstreams.filter(w => w.key.startsWith("pr:") && w.bucket !== "done" && !w.archived && !w.snoozed).length, "need a ticket", false);
   const m = s.meta, fresh = document.getElementById("fresh");
-  fresh.textContent = m.gh_error ? `GitHub stale since ${ago(m.gh_error_since)}: ${m.gh_error}`
-    : `GitHub ${ago(m.gh_synced_at) || "not synced yet"}`;
-  fresh.classList.toggle("err", !!m.gh_error);
+  const gh = m.gh_error ? `GitHub stale since ${ago(m.gh_error_since)}: ${m.gh_error}` : `GitHub ${ago(m.gh_synced_at) || "not synced yet"}`;
+  const lin = m.linear_error ? `Linear: ${m.linear_error}` : `Linear ${ago(m.linear_synced_at) || "not synced yet"}`;
+  fresh.textContent = `${gh} · ${lin}`;
+  fresh.classList.toggle("err", !!(m.gh_error || m.linear_error));
 
   const main = document.getElementById("main");
   const items = (id) => id === "reviews" ? s.reviews : (by[id] || []);
@@ -399,6 +404,7 @@ async function poll() {
 poll.now = () => { clearTimeout(poll.timer); poll(); };
 poll();
 document.getElementById("readall").addEventListener("click", (ev) => act("read", { all: true }, ev.target));
+document.getElementById("linear-refresh").addEventListener("click", (ev) => act("refresh-linear", {}, ev.target));
 setInterval(() => lastState && render(lastState), 60e3);  // keep "5m ago" labels current
 </script>
 </body>

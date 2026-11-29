@@ -59,12 +59,16 @@ PR_EXTRA_COLUMNS = {"bot_unresolved": "integer", "fixer_state": "text", "fixer_a
                     "merge_state": "text"}
 
 
+WORKSTREAM_EXTRA_COLUMNS = {"linear_state_type": "text", "linear_priority": "text"}
+
+
 def migrate(db):
     db.executescript(SCHEMA)
-    have = {r["name"] for r in db.execute("pragma table_info(prs)")}
-    for col, typ in PR_EXTRA_COLUMNS.items():
-        if col not in have:
-            db.execute(f"alter table prs add column {col} {typ}")
+    for table, extra in (("prs", PR_EXTRA_COLUMNS), ("workstreams", WORKSTREAM_EXTRA_COLUMNS)):
+        have = {r["name"] for r in db.execute(f"pragma table_info({table})")}
+        for col, typ in extra.items():
+            if col not in have:
+                db.execute(f"alter table {table} add column {col} {typ}")
 
 
 def log(msg):
@@ -388,9 +392,54 @@ def poll_watchers(db, fetched, cache):
     db.execute("commit")
 
 
+# --- Linear -------------------------------------------------------------------------------
+# bin/inbox-linear-sync.sh writes my assigned open issues here every 30 min (a headless
+# Claude session using the Runlayer Linear connector).
+LINEAR_JSON = DB.parent / "linear.json"
+LINEAR_ERR = DB.parent / "linear-error.txt"
+NOT_STARTED = ("backlog", "unstarted", "triage")
+
+
+def import_linear(db):
+    data = json.loads(LINEAR_JSON.read_text())
+    issues = data["issues"]
+    if not isinstance(issues, list) or not all(isinstance(i.get("id"), str) and isinstance(i.get("title"), str)
+                                               for i in issues):
+        raise ValueError("linear.json has an unexpected shape")
+    first = db.execute("select value from meta where key = 'linear_synced_at'").fetchone() is None
+    db.execute("begin")
+    synced = set()
+    for i in issues:
+        key, status = i["id"], i.get("status") or ""
+        priority = i.get("priority")
+        priority = priority.get("name") if isinstance(priority, dict) else priority
+        synced.add(key)
+        old = db.execute("select linear_status from workstreams where key = ?", (key,)).fetchone()
+        if old and old["linear_status"] and old["linear_status"] != status and not first:
+            add_event(db, key, None, "linear", f"Linear: {old['linear_status']} → {status}")
+        if old:
+            db.execute("update workstreams set title = ?, linear_status = ?, linear_url = ?, linear_state_type = ?, "
+                       "linear_priority = ?, updated_at = max(coalesce(updated_at, ''), ?) where key = ?",
+                       (i["title"], status, i.get("url"), i.get("statusType"), priority, i.get("updatedAt") or "", key))
+        else:
+            db.execute("insert into workstreams (key, title, linear_status, linear_url, linear_state_type, "
+                       "linear_priority, updated_at) values (?,?,?,?,?,?,?)",
+                       (key, i["title"], status, i.get("url"), i.get("statusType"), priority, i.get("updatedAt")))
+    # Tickets that left the export (done, canceled, unassigned) lose their Linear fields;
+    # one with no PRs is then dropped.
+    for (key,) in db.execute("select key from workstreams where linear_status is not null").fetchall():
+        if key not in synced:
+            db.execute("update workstreams set linear_status = null, linear_state_type = null, "
+                       "linear_priority = null where key = ?", (key,))
+    db.execute("delete from workstreams where linear_status is null and key not in (select workstream from prs)")
+    set_meta(db, linear_synced_at=data.get("synced_at") or now())
+    db.execute("commit")
+
+
 def watcher_loop():
     db = connect()
     fetched, cache = set(), {}
+    linear_mtime = None
     while True:
         try:
             poll_watchers(db, fetched, cache)
@@ -398,6 +447,17 @@ def watcher_loop():
             if db.in_transaction:
                 db.execute("rollback")
             log(f"watcher poll failed: {e}")
+        try:
+            mtime = LINEAR_JSON.stat().st_mtime if LINEAR_JSON.exists() else None
+            if mtime and mtime != linear_mtime:
+                import_linear(db)
+                linear_mtime = mtime
+            set_meta(db, linear_error=LINEAR_ERR.read_text().strip()[:300] if LINEAR_ERR.exists() else "")
+        except Exception as e:
+            if db.in_transaction:
+                db.execute("rollback")
+            log(f"linear import failed: {e}")
+            set_meta(db, linear_error=f"import failed: {e}"[:300])
         time.sleep(WATCH_INTERVAL)
 
 
@@ -411,10 +471,14 @@ def ready_to_merge(p):
             and not p["unresolved"] and p["merge_state"] not in ("BLOCKED", "DIRTY"))
 
 
-def bucket(prs):
+def bucket(w):
+    prs = w["prs"]
     open_prs = [p for p in prs if p["state"] == "open"]
+    if not prs and (w.get("linear_state_type") or "") in NOT_STARTED:
+        return "not_started"
     if not open_prs:
-        return "done"
+        # Still open in Linear (in progress with no PR yet, or between PRs): a draft, not done.
+        return "draft" if w.get("linear_status") else "done"
     if any(p["ci"] in ("FAILURE", "ERROR") or p["review_decision"] == "CHANGES_REQUESTED"
            or p["unresolved"] or p["merge_state"] == "DIRTY"
            or p["fixer_state"] in ("ready_to_push", "diverged", "dirty") for p in open_prs):
@@ -456,7 +520,7 @@ def state(db):
         w = dict(w)
         w["snoozed"] = is_snoozed(db, w)
         w["prs"] = prs.get(w["key"], [])
-        w["bucket"] = bucket(w["prs"])
+        w["bucket"] = bucket(w)
         if w["bucket"] == "done" and (w["updated_at"] or "") < cutoff:
             continue
         w["events"] = [dict(e) for e in db.execute(
@@ -574,7 +638,14 @@ def act_archive(db, body):
     return "archived" if on else "restored"
 
 
-ACTIONS = {"focus": act_focus, "start": act_start, "read": act_read, "snooze": act_snooze,
+def act_refresh_linear(db, body):
+    subprocess.Popen([str(BIN / "inbox-linear-sync.sh"), "--force"],
+                     stdout=open(DB.parent / "linear-sync.log", "a"), stderr=subprocess.STDOUT,
+                     start_new_session=True)
+    return "refreshing Linear (takes about a minute)…"
+
+
+ACTIONS = {"refresh-linear": act_refresh_linear, "focus": act_focus, "start": act_start, "read": act_read, "snooze": act_snooze,
            "archive": act_archive}
 
 
