@@ -63,6 +63,26 @@ main { padding: 12px 16px 40px; }
 .lanebar { display: flex; align-items: center; gap: 10px; margin: 4px 0 12px; }
 .lanebar h2 { margin: 0; cursor: pointer; font-size: 13px; }
 .lanebar h2:hover { color: var(--accent); }
+.card { cursor: pointer; }
+.card:hover { border-color: var(--accent); }
+.detail { max-width: 1100px; }
+.detail .head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 4px 0 14px; }
+.detail .head h1 { font-size: 18px; margin: 0; flex: 1 1 400px; }
+.detail .meta { color: var(--muted); font-size: 12px; display: flex; gap: 10px; flex-wrap: wrap; }
+.panel { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; }
+.panel h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
+.desc { white-space: pre-wrap; font-size: 13px; max-height: 320px; overflow: auto; }
+.agents { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; }
+.agent { border: 1px solid var(--line); border-radius: 7px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+.agent b { font-size: 13px; }
+.agent p { margin: 0; color: var(--muted); font-size: 12px; }
+.agent .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: auto; }
+.agent textarea { font: inherit; font-size: 12px; min-height: 64px; resize: vertical; border: 1px solid var(--line);
+  border-radius: 5px; padding: 6px; background: var(--bg); color: var(--text); }
+.agent select { font: inherit; font-size: 12px; border: 1px solid var(--line); border-radius: 5px; padding: 1px 4px;
+  background: var(--bg); color: var(--text); }
+.btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+.btn.primary:hover { color: #fff; opacity: .9; }
 .card.flash { outline: 2px solid var(--accent); outline-offset: 2px; transition: outline-color 1.5s; }
 h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
   margin: 18px 0 8px; }
@@ -224,6 +244,7 @@ function card(w) {
   const top = el("div", { class: "top" }, key, el("span", { class: "title", text: w.title }),
     el("span", { class: "status", text: w.linear_status || ago(w.updated_at) }));
   const c = el("div", { class: `card${w.unread ? " unread" : ""}`, "data-key": w.key }, top);
+  c.addEventListener("click", (ev) => { if (!ev.target.closest("a, button, textarea, select")) openItem(w.key); });
   for (const pr of w.prs) c.append(prRow(pr));
   if (!w.prs.some(p => p.state === "open") && w.linear_status)
     c.append(el("div", { class: "pr", text: w.prs.length ? "No open PR (the ticket is still open in Linear)" : `No PRs yet${w.linear_priority && w.linear_priority !== "No priority" ? ` · ${w.linear_priority} priority` : ""}` }));
@@ -288,7 +309,7 @@ function miniCard(w, laneId) {
     el("div", { class: "row1" }, el("span", { class: `key${noTicket ? " none" : ""}`, text: noTicket ? shortRef(w.prs[0] || { ref: w.key.slice(3) }) : w.key }),
       el("span", { class: "age", text: w.linear_status || ago(w.updated_at) })),
     el("div", { class: "t", text: w.title }), sig);
-  c.addEventListener("click", () => openLane(laneId, w.key));
+  c.addEventListener("click", () => openItem(w.key));
   return c;
 }
 
@@ -304,6 +325,8 @@ function miniReview(r) {
 // View state lives in the URL hash (#lane=ready), so a reload keeps it.
 let pendingCard = null;
 function currentLane() { return new URLSearchParams(location.hash.slice(1)).get("lane"); }
+function currentItem() { return new URLSearchParams(location.hash.slice(1)).get("item"); }
+function openItem(key) { location.hash = `item=${encodeURIComponent(key)}`; }
 function openLane(id, cardKey) {
   pendingCard = cardKey || null;
   if (currentLane() === id) render(lastState); else location.hash = `lane=${id}`;
@@ -315,7 +338,91 @@ window.addEventListener("hashchange", () => {
   render(lastState);
   if (!toCard) window.scrollTo(0, 0);
 });
-document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && currentLane()) closeLane(); });
+document.addEventListener("keydown", (ev) => {
+  if (ev.key !== "Escape" || (ev.target.closest && ev.target.closest("textarea, select"))) return;
+  if (currentItem()) history.length > 1 ? history.back() : closeLane();
+  else if (currentLane()) closeLane();
+});
+
+// Linear's export embeds mentions as <issue … label="PERS-1" … /> and marks cut-off text for
+// the model; show the label and a plain ellipsis instead.
+function cleanDescription(text) {
+  return (text || "")
+    .replace(/<(issue|user|project|document)\b[^>]*\blabel="([^"]*)"[^>]*\/?>/g, "$2")
+    .replace(/<[a-z]+\b[^>]*\/>/g, "")
+    .replace(/\s*\(truncated, use `get_issue` for full description\)\s*$/, "")
+    .trim();
+}
+
+const drafts = {};  // custom-prompt text per item, kept across re-renders
+let pickedRepo = null;
+try { pickedRepo = localStorage.getItem("inbox-repo"); } catch (e) {}
+
+function detail(w, s) {
+  const noTicket = w.key.startsWith("pr:");
+  const page = el("div", { class: "detail" });
+  const back = button("← Back", "Back (Esc)", () => history.length > 1 ? history.back() : closeLane());
+  const meta = el("div", { class: "meta" });
+  for (const t of [w.linear_status, w.linear_priority && w.linear_priority !== "No priority" ? `${w.linear_priority} priority` : null,
+    w.linear_project, `updated ${ago(w.updated_at)}`]) if (t) meta.append(el("span", { text: t }));
+  page.append(el("div", { class: "head" }, back,
+    w.linear_url ? el("a", { class: "key", href: w.linear_url, text: w.key }) : el("span", { class: "key none", text: noTicket ? "no ticket" : w.key }),
+    el("h1", { text: w.title }), meta));
+
+  if (w.linear_description || w.linear_url) {
+    const d = el("div", { class: "panel" }, el("h3", { text: "Description" }));
+    d.append(el("div", { class: "desc", text: cleanDescription(w.linear_description) || "No description." }));
+    if (w.linear_url) d.append(el("div", { class: "pr" }, el("a", { href: w.linear_url, text: "Open the full ticket in Linear ↗" })));
+    page.append(d);
+  }
+
+  const prs = el("div", { class: "panel" }, el("h3", { text: `PRs · ${w.prs.length}` }));
+  if (!w.prs.length) prs.append(el("div", { class: "empty", text: "No PRs yet." }));
+  for (const pr of w.prs) prs.append(prRow(pr));
+  page.append(prs);
+
+  // Launch panel.
+  const repos = s.repos || [];
+  const prRepo = w.prs[0] && w.prs[0].ref.split("#")[0];
+  const repoSelect = () => {
+    const sel = el("select", { title: "Repo" });
+    const want = prRepo || pickedRepo || "materialized-views";
+    for (const r of repos) { const o = el("option", { text: shortNames[r] ? `${r} (${shortNames[r]})` : r }); o.value = r; if (r === want) o.selected = true; sel.append(o); }
+    sel.addEventListener("change", () => { pickedRepo = sel.value; try { localStorage.setItem("inbox-repo", sel.value); } catch (e) {} });
+    return sel;
+  };
+  const spaces = JSON.parse(w.workspaces || "{}");
+  const focus = (kind) => spaces[kind] ? button("Focus", "Go to this session's workspace", (b) => act("focus-ticket", { workstream: w.key, kind }, b)) : null;
+  const agents = el("div", { class: "agents" });
+  if (!noTicket) {
+    const repo = repoSelect();
+    agents.append(el("div", { class: "agent" }, el("b", { text: "🛠 Start work" }),
+      el("p", { text: "New worktree and branch for this ticket, and a Claude session that reads the ticket and proposes a plan before writing code." }),
+      el("div", { class: "row" }, repo, button("Start work", "", (b) => act("agent", { workstream: w.key, kind: "start", repo: repo.value }, b)), focus("start"))));
+  }
+  const ta = el("textarea", { placeholder: "What should Claude do? The ticket, its description and PR links are added as context." });
+  ta.value = drafts[w.key] || "";
+  ta.addEventListener("input", () => { drafts[w.key] = ta.value; });
+  const repo2 = repoSelect();
+  agents.append(el("div", { class: "agent" }, el("b", { text: "💬 Custom prompt" }),
+    el("p", { text: "Runs in the ticket's worktree if it has one, else the PR's fixer worktree, else the repo you pick." }), ta,
+    el("div", { class: "row" }, repo2, button("Launch", "", async (b) => {
+      await act("agent", { workstream: w.key, kind: "custom", repo: repo2.value, prompt: ta.value }, b);
+      drafts[w.key] = ""; ta.value = "";
+    }), focus("custom"))));
+  if (!noTicket) agents.append(el("div", { class: "agent" }, el("b", { text: "📣 Ticket update" }),
+    el("p", { text: "Drafts a Linear comment summarizing progress across the PRs. Nothing is posted until you approve it in the session." }),
+    el("div", { class: "row" }, button("Draft update", "", (b) => act("agent", { workstream: w.key, kind: "update" }, b)), focus("update"))));
+  page.append(el("div", { class: "panel" }, el("h3", { text: "Agents" }), agents));
+
+  const tl = el("div", { class: "panel" }, el("h3", { text: "Timeline" }));
+  if (!w.events.length) tl.append(el("div", { class: "empty", text: "Nothing yet." }));
+  else tl.append(eventList(w.events, !noTicket));
+  const acts = card(w).querySelector(".cardacts");
+  if (acts) tl.append(acts);
+  page.append(tl);
+  return page;
+}
 
 function setCount(id, n, label, hot) {
   const e = document.getElementById(id);
@@ -345,6 +452,18 @@ function render(s) {
   const lane = currentLane();
   const label = [...LANES, ...EXTRA_LANES].find(([id]) => id === lane)?.[1];
   const alerts = (s.inbox_events || []).map(e => el("div", { class: "card unread" }, el("span", { class: "bad", text: e.text })));
+
+  const item = currentItem();
+  if (item) {
+    const w = s.workstreams.find(x => x.key === item);
+    const y = window.scrollY;
+    main.className = "";
+    const focused = document.activeElement && document.activeElement.tagName === "TEXTAREA";
+    if (focused) return;  // don't wipe the prompt box mid-typing; the next poll after blur catches up
+    main.replaceChildren(...alerts, w ? detail(w, s) : el("div", { class: "empty", text: `${item} isn't in the inbox any more.` }));
+    window.scrollTo(0, y);
+    return;
+  }
 
   if (label) {
     // One lane, full width, full cards.
