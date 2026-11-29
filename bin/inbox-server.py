@@ -471,8 +471,11 @@ def state(db):
             "select * from events where workstream = ? order by id desc limit 3", (f"review:{r['ref']}",))]
         reviews.append(r)
     meta = {k: v for k, v in db.execute("select key, value from meta")}
+    # Alerts about the inbox itself (GitHub polling failing) only while still current:
+    # anything from before the last successful sync is over.
     inbox_events = [dict(e) for e in db.execute(
-        "select * from events where workstream = 'inbox' order by id desc limit 5")]
+        "select * from events where workstream = 'inbox' and created_at > ? order by id desc limit 5",
+        (meta.get("gh_synced_at") or "",))]
     return {"workstreams": workstreams, "reviews": reviews, "meta": meta,
             "inbox_events": inbox_events, "short_names": short_names()}
 

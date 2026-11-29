@@ -33,7 +33,37 @@ header h1 { font-size: 15px; margin: 0 6px 0 0; }
 .fresh { margin-left: auto; color: var(--muted); font-size: 12px; }
 .fresh.err { color: var(--red); }
 #banner { display: none; background: var(--amber); color: #000; padding: 4px 16px; font-size: 12px; }
-main { padding: 12px 16px 40px; max-width: 980px; }
+main { padding: 12px 16px 40px; }
+.board { display: grid; grid-template-columns: repeat(5, minmax(200px, 1fr)) 12px minmax(200px, 1fr);
+  gap: 10px; align-items: start; overflow-x: auto; }
+.divider { border-left: 1px dashed var(--line); align-self: stretch; margin-left: 5px; }
+.lane { background: var(--chip); border-radius: 10px; display: flex; flex-direction: column;
+  max-height: calc(100vh - 120px); min-width: 0; }
+.lane-head { all: unset; cursor: pointer; display: flex; align-items: baseline; gap: 6px; padding: 8px 10px;
+  font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.lane-head:hover { color: var(--accent); }
+.lane-head b { color: var(--text); font-variant-numeric: tabular-nums; }
+.lane-head.hot b { color: var(--red); }
+.lane-head .open { margin-left: auto; font-size: 13px; }
+.lane-body { overflow-y: auto; padding: 0 8px 8px; }
+.mini { background: var(--card); border: 1px solid var(--line); border-radius: 7px; padding: 7px 9px;
+  margin-bottom: 6px; cursor: pointer; }
+.mini:hover { border-color: var(--accent); }
+.mini.unread { border-left: 3px solid var(--accent); }
+.mini .row1 { display: flex; gap: 6px; align-items: baseline; font-size: 11px; }
+.mini .row1 .key { font-size: 11px; }
+.mini .row1 .age { margin-left: auto; color: var(--muted); }
+.mini .t { font-size: 12px; margin: 2px 0 4px; display: -webkit-box; -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical; overflow: hidden; }
+.mini .sig { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 11px; color: var(--muted); }
+.lane-empty { color: var(--muted); font-size: 12px; font-style: italic; padding: 2px 4px 8px; }
+.more-lanes { margin-top: 10px; display: flex; gap: 14px; font-size: 12px; color: var(--muted); }
+.linkish { all: unset; cursor: pointer; color: var(--muted); }
+.linkish:hover { color: var(--accent); }
+.lanebar { display: flex; align-items: center; gap: 10px; margin: 4px 0 12px; }
+.lanebar h2 { margin: 0; cursor: pointer; font-size: 13px; }
+.lanebar h2:hover { color: var(--accent); }
+.card.flash { outline: 2px solid var(--accent); outline-offset: 2px; transition: outline-color 1.5s; }
 h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
   margin: 18px 0 8px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px;
@@ -47,6 +77,7 @@ h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: v
 .pr { display: flex; gap: 8px; align-items: center; padding: 3px 0 0 14px; color: var(--muted);
   font-size: 12px; flex-wrap: wrap; }
 .pr .ref { color: var(--text); font-variant-numeric: tabular-nums; }
+.pr .title { flex: 1 1 220px; min-width: 120px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chip { background: var(--chip); border-radius: 4px; padding: 0 5px; font-size: 11px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: var(--muted); }
 .dot.SUCCESS { background: var(--green); } .dot.FAILURE, .dot.ERROR { background: var(--red); }
@@ -92,12 +123,14 @@ details.fold > summary { cursor: pointer; font-size: 11px; text-transform: upper
 <main id="main"></main>
 <script>
 "use strict";
-const SECTIONS = [
-  ["needs_you", "Needs you"], ["ready", "Ready to merge"], ["reviews", "Review requests"], ["waiting", "Waiting on others"],
-  ["draft", "Drafts"], ["done", "Done (last 3 days)"],
+// Left to right in the order a PR usually moves; review requests (other people's PRs) last.
+const LANES = [
+  ["draft", "Drafts"], ["waiting", "Waiting on others"], ["needs_you", "Needs you"],
+  ["ready", "Ready to merge"], ["done", "Done (3 days)"], ["reviews", "Review requests"],
 ];
+const EXTRA_LANES = [["snoozed", "Snoozed"], ["archived", "Archived"]];
+const HOT = new Set(["needs_you", "reviews"]);
 const expanded = new Set();
-const openFolds = new Set();
 let shortNames = {};
 
 function el(tag, attrs = {}, ...kids) {
@@ -143,7 +176,7 @@ function prRow(pr) {
     else if (pr.fixer_state === "diverged") bits.push(el("span", { class: "chip fix", text: `🔧 ${pr.fixer_ahead} commit${pr.fixer_ahead > 1 ? "s" : ""} not on the rebased PR` }));
     else if (pr.fixer_state === "dirty") bits.push(el("span", { class: "chip fix", text: "🔧 uncommitted changes" }));
   }
-  if (pr.workstream.startsWith("pr:") === false) bits.push(el("span", { class: "title", text: shortTitle(pr.title) }));
+  if (pr.workstream.startsWith("pr:") === false) bits.push(el("span", { class: "title", text: shortTitle(pr.title), title: shortTitle(pr.title) }));
   if (pr.state === "open") {
     const acts = el("span", { class: "acts" });
     const ws = JSON.parse(pr.workspaces || "{}");
@@ -223,7 +256,7 @@ function eventList(events, showPr) {
 }
 
 function reviewCard(r) {
-  const c = el("div", { class: "card" }, el("div", { class: "review" },
+  const c = el("div", { class: "card", "data-key": `review:${r.ref}` }, el("div", { class: "review" },
     el("a", { class: "key", href: r.url, text: shortRef(r) }),
     el("span", { class: "title", text: r.title }),
     el("span", { class: "age", text: `${r.author} · +${r.additions}/−${r.deletions} · ${ago(r.created_at)}` })));
@@ -233,6 +266,52 @@ function reviewCard(r) {
     button("Start review", "Start a Claude review of this PR now", (b) => act("start", { ref: r.ref, kind: "review" }, b))));
   return c;
 }
+
+function miniCard(w, laneId) {
+  const noTicket = w.key.startsWith("pr:");
+  const open = w.prs.filter(p => p.state === "open");
+  const sig = el("span", { class: "sig" });
+  for (const p of open) sig.append(el("span", { class: `dot ${p.ci}`, title: `${shortRef(p)}: CI ${p.ci.toLowerCase()}` }));
+  if (!open.length) sig.append(`${w.prs.length} merged`);
+  else if (open.length > 1) sig.append(`${open.length} PRs`);
+  const threads = open.reduce((n, p) => n + (p.unresolved || 0), 0);
+  if (threads) sig.append(el("span", { class: "bad", text: `💬 ${threads}`, title: "unresolved review threads waiting on you" }));
+  const ahead = open.filter(p => ["ready_to_push", "diverged", "dirty"].includes(p.fixer_state));
+  if (ahead.length) sig.append(el("span", { text: "🔧", title: "fixer worktree needs attention" }));
+  if (open.some(p => p.merge_state === "DIRTY")) sig.append(el("span", { class: "bad", text: "conflicts" }));
+  if (open.some(p => p.review_decision === "CHANGES_REQUESTED")) sig.append(el("span", { class: "bad", text: "changes req." }));
+  const c = el("div", { class: `mini${w.unread ? " unread" : ""}`, title: w.title },
+    el("div", { class: "row1" }, el("span", { class: `key${noTicket ? " none" : ""}`, text: noTicket ? shortRef(w.prs[0] || { ref: w.key.slice(3) }) : w.key }),
+      el("span", { class: "age", text: w.linear_status || ago(w.updated_at) })),
+    el("div", { class: "t", text: w.title }), sig);
+  c.addEventListener("click", () => openLane(laneId, w.key));
+  return c;
+}
+
+function miniReview(r) {
+  const c = el("div", { class: "mini", title: r.title },
+    el("div", { class: "row1" }, el("span", { class: "key", text: shortRef(r) }), el("span", { class: "age", text: ago(r.created_at) })),
+    el("div", { class: "t", text: r.title }),
+    el("span", { class: "sig", text: `${r.author} · +${r.additions}/−${r.deletions}` }));
+  c.addEventListener("click", () => openLane("reviews", `review:${r.ref}`));
+  return c;
+}
+
+// View state lives in the URL hash (#lane=ready), so a reload keeps it.
+let pendingCard = null;
+function currentLane() { return new URLSearchParams(location.hash.slice(1)).get("lane"); }
+function openLane(id, cardKey) {
+  pendingCard = cardKey || null;
+  if (currentLane() === id) render(lastState); else location.hash = `lane=${id}`;
+}
+function closeLane() { history.replaceState(null, "", location.pathname); render(lastState); window.scrollTo(0, 0); }
+window.addEventListener("hashchange", () => {
+  if (!lastState) return;
+  const toCard = pendingCard;  // render() consumes it
+  render(lastState);
+  if (!toCard) window.scrollTo(0, 0);
+});
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && currentLane()) closeLane(); });
 
 function setCount(id, n, label, hot) {
   const e = document.getElementById(id);
@@ -256,26 +335,50 @@ function render(s) {
     : `GitHub ${ago(m.gh_synced_at) || "not synced yet"}`;
   fresh.classList.toggle("err", !!m.gh_error);
 
-  const y = window.scrollY, main = document.getElementById("main");
-  main.replaceChildren();
-  for (const e of s.inbox_events || []) main.append(el("div", { class: "card unread" }, el("span", { class: "bad", text: e.text })));
-  for (const [id, label] of SECTIONS) {
-    const items = id === "reviews" ? s.reviews : (by[id] || []);
-    if (!items.length && id !== "needs_you") continue;
-    main.append(el("h2", { text: `${label} · ${items.length}` }));
-    if (!items.length) main.append(el("div", { class: "empty", text: "Nothing needs you." }));
-    for (const it of items) main.append(id === "reviews" ? reviewCard(it) : card(it));
+  const main = document.getElementById("main");
+  const items = (id) => id === "reviews" ? s.reviews : (by[id] || []);
+  const lane = currentLane();
+  const label = [...LANES, ...EXTRA_LANES].find(([id]) => id === lane)?.[1];
+  const alerts = (s.inbox_events || []).map(e => el("div", { class: "card unread" }, el("span", { class: "bad", text: e.text })));
+
+  if (label) {
+    // One lane, full width, full cards.
+    const y = window.scrollY;
+    main.className = "lane-view";
+    const list = items(lane);
+    main.replaceChildren(...alerts, el("div", { class: "lanebar" },
+      button("← Board", "Back to the board (Esc)", closeLane),
+      el("h2", { text: `${label} · ${list.length}`, title: "Back to the board", onclick: closeLane })));
+    if (!list.length) main.append(el("div", { class: "empty", text: "Nothing here." }));
+    for (const it of list) main.append(lane === "reviews" ? reviewCard(it) : card(it));
+    if (pendingCard) {
+      const target = [...main.querySelectorAll(".card")].find(c => c.dataset.key === pendingCard);
+      pendingCard = null;
+      if (target) { target.scrollIntoView({ block: "center" }); target.classList.add("flash"); setTimeout(() => target.classList.remove("flash"), 1500); }
+    } else window.scrollTo(0, y);
+    return;
   }
-  for (const [id, label] of [["snoozed", "Snoozed"], ["archived", "Archived"]]) {
-    const items = by[id] || [];
-    if (!items.length) continue;
-    const d = el("details", { class: "fold" }, el("summary", { text: `${label} · ${items.length}` }));
-    if (openFolds.has(id)) d.open = true;
-    d.addEventListener("toggle", () => { d.open ? openFolds.add(id) : openFolds.delete(id); });
-    for (const w of items) d.append(card(w));
-    main.append(d);
+
+  // The board: compact cards, one lane per stage. Keep each lane's scroll across re-renders.
+  const scrolls = {};
+  for (const b of main.querySelectorAll(".lane-body")) scrolls[b.dataset.lane] = b.scrollTop;
+  main.className = "";
+  const board = el("div", { class: "board" });
+  for (const [id, name] of LANES) {
+    if (id === "reviews") board.append(el("div", { class: "divider" }));
+    const list = items(id);
+    const head = el("button", { class: `lane-head${HOT.has(id) && list.length ? " hot" : ""}`, title: `Open ${name}`,
+      onclick: () => openLane(id) }, `${name} `, el("b", { text: String(list.length) }), el("span", { class: "open", text: "⤢" }));
+    const body = el("div", { class: "lane-body", "data-lane": id });
+    if (!list.length) body.append(el("div", { class: "lane-empty", text: id === "needs_you" ? "Nothing needs you." : "Empty" }));
+    for (const it of list) body.append(id === "reviews" ? miniReview(it) : miniCard(it, id));
+    board.append(el("section", { class: "lane" }, head, body));
   }
-  window.scrollTo(0, y);
+  const extras = el("div", { class: "more-lanes" });
+  for (const [id, name] of EXTRA_LANES) if (items(id).length)
+    extras.append(el("button", { class: "linkish", text: `${name} · ${items(id).length}`, onclick: () => openLane(id) }));
+  main.replaceChildren(...alerts, board, extras);
+  for (const b of main.querySelectorAll(".lane-body")) b.scrollTop = scrolls[b.dataset.lane] || 0;
 }
 
 // Poll with an ETag: the server answers 304 until something changes. (cmux's WebKit
