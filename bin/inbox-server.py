@@ -55,7 +55,8 @@ create table if not exists meta (key text primary key, value text);
 """
 # Columns added after the first release; migrate() adds any an existing db lacks.
 PR_EXTRA_COLUMNS = {"bot_unresolved": "integer", "fixer_state": "text", "fixer_ahead": "integer",
-                    "workspaces": "text", "threads_checked_at": "text", "threads_seen_updated_at": "text"}
+                    "workspaces": "text", "threads_checked_at": "text", "threads_seen_updated_at": "text",
+                    "merge_state": "text"}
 
 
 def migrate(db):
@@ -105,8 +106,8 @@ TICKET_PREFIX = re.compile(r"^\[?[A-Z][A-Z0-9]*-[A-Z0-9]+\]?:?\s*")
 # threads (with them, one poll cost ~300 of the 5,000 points an hour). Threads are fetched
 # separately, only for PRs that changed (THREADS_QUERY), at about 1 point per PR.
 PR_FIELDS = """... on PullRequest { number title url isDraft state createdAt updatedAt mergedAt
-  additions deletions reviewDecision headRefOid author { login } repository { nameWithOwner }
-  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } }"""
+  additions deletions reviewDecision mergeStateStatus headRefOid author { login }
+  repository { nameWithOwner } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } }"""
 GH_QUERY = """query($open: String!, $merged: String!, $reviews: String!) {
   open: search(query: $open, type: ISSUE, first: 50) { nodes { %s } }
   merged: search(query: $merged, type: ISSUE, first: 30) { nodes { %s } }
@@ -165,6 +166,7 @@ def pr_row(pr):
         "is_draft": int(pr["isDraft"]),
         "ci": (rollup or {}).get("state") or "NONE",
         "review_decision": pr["reviewDecision"] or "",
+        "merge_state": pr.get("mergeStateStatus") or "",
         "additions": pr["additions"],
         "deletions": pr["deletions"],
         "head_oid": pr["headRefOid"],
@@ -401,13 +403,24 @@ def watcher_loop():
 
 # --- State for the page -----------------------------------------------------------------
 
+def ready_to_merge(p):
+    """Approved, green, nothing waiting on me, and GitHub would let me merge it. BEHIND
+    still counts (the row says to update the branch); BLOCKED, usually a required review
+    still missing, doesn't."""
+    return (not p["is_draft"] and p["review_decision"] == "APPROVED" and p["ci"] in ("SUCCESS", "NONE")
+            and not p["unresolved"] and p["merge_state"] not in ("BLOCKED", "DIRTY"))
+
+
 def bucket(prs):
     open_prs = [p for p in prs if p["state"] == "open"]
     if not open_prs:
         return "done"
     if any(p["ci"] in ("FAILURE", "ERROR") or p["review_decision"] == "CHANGES_REQUESTED"
-           or p["unresolved"] or p["fixer_state"] in ("ready_to_push", "diverged", "dirty") for p in open_prs):
+           or p["unresolved"] or p["merge_state"] == "DIRTY"
+           or p["fixer_state"] in ("ready_to_push", "diverged", "dirty") for p in open_prs):
         return "needs_you"
+    if any(ready_to_merge(p) for p in open_prs):
+        return "ready"
     if all(p["is_draft"] for p in open_prs):
         return "draft"
     return "waiting"

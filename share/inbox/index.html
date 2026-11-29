@@ -81,6 +81,7 @@ details.fold > summary { cursor: pointer; font-size: 11px; text-transform: upper
 <header>
   <h1>📥 Inbox</h1>
   <span class="count" id="c-needs"></span>
+  <span class="count" id="c-ready"></span>
   <span class="count" id="c-reviews"></span>
   <span class="count" id="c-waiting"></span>
   <span class="count" id="c-ticket"></span>
@@ -92,7 +93,7 @@ details.fold > summary { cursor: pointer; font-size: 11px; text-transform: upper
 <script>
 "use strict";
 const SECTIONS = [
-  ["needs_you", "Needs you"], ["reviews", "Review requests"], ["waiting", "Waiting on others"],
+  ["needs_you", "Needs you"], ["ready", "Ready to merge"], ["reviews", "Review requests"], ["waiting", "Waiting on others"],
   ["draft", "Drafts"], ["done", "Done (last 3 days)"],
 ];
 const expanded = new Set();
@@ -135,6 +136,9 @@ function prRow(pr) {
     if (pr.unresolved) bits.push(el("span", { class: "bad", text: `${pr.unresolved} unresolved` }));
     if (pr.bot_unresolved) bits.push(el("span", { class: "chip", text: `${pr.bot_unresolved} bot thread${pr.bot_unresolved > 1 ? "s" : ""}` }));
     if (pr.ci === "FAILURE" || pr.ci === "ERROR") bits.push(el("span", { class: "bad", text: "CI failing" }));
+    if (pr.merge_state === "DIRTY") bits.push(el("span", { class: "bad", text: "merge conflicts" }));
+    else if (pr.merge_state === "BEHIND") bits.push(el("span", { class: "chip", text: "behind base: update branch" }));
+    else if (pr.merge_state === "BLOCKED" && pr.review_decision === "APPROVED") bits.push(el("span", { class: "chip", text: "merge blocked" }));
     if (pr.fixer_state === "ready_to_push") bits.push(el("span", { class: "chip fix", text: `🔧 ${pr.fixer_ahead} commit${pr.fixer_ahead > 1 ? "s" : ""} ready to push` }));
     else if (pr.fixer_state === "diverged") bits.push(el("span", { class: "chip fix", text: `🔧 ${pr.fixer_ahead} commit${pr.fixer_ahead > 1 ? "s" : ""} not on the rebased PR` }));
     else if (pr.fixer_state === "dirty") bits.push(el("span", { class: "chip fix", text: "🔧 uncommitted changes" }));
@@ -243,6 +247,7 @@ function render(s) {
   const by = {};
   for (const w of s.workstreams) (by[w.archived ? "archived" : w.snoozed ? "snoozed" : w.bucket] ||= []).push(w);
   setCount("c-needs", (by.needs_you || []).length, "need you", true);
+  setCount("c-ready", (by.ready || []).length, "ready to merge", false);
   setCount("c-reviews", s.reviews.length, "reviews", true);
   setCount("c-waiting", (by.waiting || []).length, "waiting", false);
   setCount("c-ticket", s.workstreams.filter(w => w.key.startsWith("pr:") && w.bucket !== "done" && !w.archived && !w.snoozed).length, "need a ticket", false);
