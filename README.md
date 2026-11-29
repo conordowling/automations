@@ -11,6 +11,7 @@ the PR watchers. Each one opens a Claude session in a cmux workspace.
 | `pr-fixer-watcher` | every 5 min | `bin/pr-fixer-watcher.sh` |
 | `pr-cleanup-watcher` | every 15 min: when a PR is merged or closed, closes its 📝/👀/🔧 workspaces and removes the fixer worktree and `fix/pr-<num>` branch (keeps a worktree with unpushed or uncommitted work, and skips the workspace I'm in) | `bin/pr-cleanup-watcher.sh` |
 | `inbox-server` | always (launchd `KeepAlive`): the inbox on http://localhost:8765, polling GitHub every 2 min. `inbox open` focuses its pinned 📥 Inbox workspace in cmux. Design in `docs/plans/2026-11-27-inbox-design.md` | `bin/inbox-server.py`, `bin/inbox` |
+| `inbox-linear-sync` | every 30 min when I'm at the machine: exports my assigned open Linear issues for the inbox, through a headless Claude session with the Runlayer Linear connector | `bin/inbox-linear-sync.sh` |
 | `automations-sync` | whenever this repo changes | `install.sh --sync` |
 
 ## Install
