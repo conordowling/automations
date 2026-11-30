@@ -25,8 +25,9 @@ log() { echo "$(date '+%F %T') $*"; }
 # Add an update to the inbox (bin/inbox). Never lets an inbox problem fail the watcher.
 inbox_post() { "$HOME/.local/bin/inbox" post "$@" >/dev/null 2>&1 || true; }
 
-# Sidebar group per workspace type (ws_group). Grouping is cosmetic, so a missing helper is fine.
-. "$HOME/.local/share/pr-watchers/workspace-group.sh" 2>/dev/null || ws_group() { :; }
+# ws_uuid and ws_group (sidebar group per workspace type). A missing helper only loses
+# the grouping, and saves short refs, which go stale when cmux restarts.
+. "$HOME/.local/share/pr-watchers/cmux.sh" 2>/dev/null || { ws_group() { :; }; ws_uuid() { echo "$1"; }; }
 
 # One run at a time: removing a large worktree can outlast the interval.
 LOCK="$STATE_DIR/lock"
@@ -38,12 +39,13 @@ trap 'rmdir "$LOCK"' EXIT
 export CMUX_SOCKET_PATH
 CMUX_SOCKET_PATH=$(cat "$HOME/Library/Application Support/cmux/last-socket-path" 2>/dev/null)
 "$CM" ping >/dev/null 2>&1 || { log "cmux not reachable"; exit 0; }
-WORKSPACES=$("$CM" workspace list 2>/dev/null) || { log "workspace list failed"; exit 0; }
+# Lines of "[*] ref UUID name"; saved ids are UUIDs (refs from before the switch still match).
+WORKSPACES=$("$CM" list-workspaces --id-format both 2>/dev/null) || { log "workspace list failed"; exit 0; }
 
 # File each workspace into its type's sidebar group. New ones are filed when opened; this
 # catches older ones, ones opened by hand, and any a cmux restart left out.
 grouped=$("$CM" workspace-group list --json 2>/dev/null | jq -r '.groups[].member_workspace_refs[]')
-awk '{id=$1; if ($1=="*") id=$2; line=$0; sub(/^[* ] *[^ ]+ +/,"",line); sub(/ +\[selected\]$/,"",line); print id "\t" line}' <<<"$WORKSPACES" |
+awk '{line=$0; sub(/^[* ] *[^ ]+ +[^ ]+ +/,"",line); sub(/ +\[selected\]$/,"",line); id=($1=="*") ? $2 : $1; print id "\t" line}' <<<"$WORKSPACES" |
   while IFS=$'\t' read -r ws name; do
     grep -qxF "$ws" <<<"$grouped" && continue
     group=$(ws_group "$name"); [ -n "$group" ] || continue
@@ -85,7 +87,7 @@ for key in $keys; do
   for d in $WS_DIRS; do
     f="$d/$key"; [ -f "$f" ] || continue
     ws=$(cat "$f")
-    line=$(awk -v id="$ws" '{x=$1; if ($1=="*") x=$2; if (x==id) {print; exit}}' <<<"$WORKSPACES")
+    line=$(awk -v id="$ws" '{o=($1=="*"); if ($(1+o)==id || $(2+o)==id) {print; exit}}' <<<"$WORKSPACES")
     if [ -z "$line" ]; then rm -f "$f"; continue; fi
     case $line in "*"*) busy=1; continue;; esac
     if "$CM" close-workspace --workspace "$ws" --force >/dev/null 2>&1; then rm -f "$f"; closed=$((closed + 1)); else log "failed to close $ws for $key"; busy=1; fi

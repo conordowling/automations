@@ -22,8 +22,9 @@ log() { echo "$(date '+%F %T') $*"; }
 # Add an update to the inbox (bin/inbox). Never lets an inbox problem fail the watcher.
 inbox_post() { "$HOME/.local/bin/inbox" post "$@" >/dev/null 2>&1 || true; }
 
-# Sidebar group per workspace type (ws_group). Grouping is cosmetic, so a missing helper is fine.
-. "$HOME/.local/share/pr-watchers/workspace-group.sh" 2>/dev/null || ws_group() { :; }
+# ws_uuid and ws_group (sidebar group per workspace type). A missing helper only loses
+# the grouping, and saves short refs, which go stale when cmux restarts.
+. "$HOME/.local/share/pr-watchers/cmux.sh" 2>/dev/null || { ws_group() { :; }; ws_uuid() { echo "$1"; }; }
 
 # Short name for a repo in workspace names, from share/pr-watchers/repo-short-names.
 short_repo() {
@@ -81,7 +82,7 @@ printf '%s\n' "$CURRENT" | sed '/^$/d' | while IFS=$'\t' read -r ref title; do
   name="👀 [$(short_repo "$repo")] $(short_title "$title")"; group=$(ws_group "$name")
   if out=$("$CM" new-workspace --name "$name" --cwd "$cwd" ${group:+--group "$group"} \
         --layout "$layout" --focus false 2>&1); then
-    ws=$(echo "$out" | awk '/^OK/ {print $2}')
+    ws=$(echo "$out" | awk '/^OK/ {print $2}'); [ -n "$ws" ] && ws=$(ws_uuid "$ws")
     [ -n "$ws" ] && echo "$ws" > "$WS_DIR/${repo_full%/*}__${repo}__${num}"
     [ -n "$ws" ] && "$CM" set-status pr_review "review requested" --icon eye --color "#ff9500" --priority 90 --workspace "$ws" >/dev/null 2>&1
     "$CM" notify --title "Review requested: $repo #$num" --body "$title" ${ws:+--workspace "$ws"} >/dev/null 2>&1

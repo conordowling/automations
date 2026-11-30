@@ -26,8 +26,9 @@ log() { echo "$(date '+%F %T') $*"; }
 # Add an update to the inbox (bin/inbox). Never lets an inbox problem fail the watcher.
 inbox_post() { "$HOME/.local/bin/inbox" post "$@" >/dev/null 2>&1 || true; }
 
-# Sidebar group per workspace type (ws_group). Grouping is cosmetic, so a missing helper is fine.
-. "$HOME/.local/share/pr-watchers/workspace-group.sh" 2>/dev/null || ws_group() { :; }
+# ws_uuid and ws_group (sidebar group per workspace type). A missing helper only loses
+# the grouping, and saves short refs, which go stale when cmux restarts.
+. "$HOME/.local/share/pr-watchers/cmux.sh" 2>/dev/null || { ws_group() { :; }; ws_uuid() { echo "$1"; }; }
 
 # Short name for a repo in workspace names, from share/pr-watchers/repo-short-names.
 short_repo() {
@@ -147,7 +148,7 @@ Fix these in the worktree on the PR branch. Run \`git fetch origin\` first and r
   title_ws="🔧 [$(short_repo "$repo")] $(short_title "$title")"
   wsfile="$WS_DIR/${owner}__${repo}__${num}"
   saved=$(cat "$wsfile" 2>/dev/null)
-  ws=$("$CM" list-workspaces 2>/dev/null | awk -v s="$saved" -v t="$title_ws" -v o="🔧 Fix PR $num $repo" '{id=$1; if ($1=="*") id=$2; line=$0; sub(/^[* ] *[^ ]+ +/,"",line); sub(/ +\[selected\]$/,"",line); if (id==s || line==t || line==o) {print id; exit}}')
+  ws=$("$CM" list-workspaces --id-format both 2>/dev/null | awk -v s="$saved" -v t="$title_ws" -v o="🔧 Fix PR $num $repo" '{line=$0; sub(/^[* ] *[^ ]+ +[^ ]+ +/,"",line); sub(/ +\[selected\]$/,"",line); if ($1=="*") {$1=""; $0=$0}; if ($1==s || $2==s || line==t || line==o) {print $2; exit}}')
 
   wt="$WT_ROOT/${repo}-${num}"
   repo_dir="$REPOS_DIR/$repo"
@@ -177,7 +178,7 @@ Fix these in the worktree on the PR branch. Run \`git fetch origin\` first and r
       {pane:{surfaces:[{type:"browser",url:$url}]}}]}')
     group=$(ws_group "$title_ws")
     if out=$("$CM" new-workspace --name "$title_ws" --cwd "$wt" ${group:+--group "$group"} --layout "$layout" --focus false 2>&1); then
-      ws=$(echo "$out" | awk '/^OK/ {print $2}'); started="opened new workspace"
+      ws=$(echo "$out" | awk '/^OK/ {print $2}'); [ -n "$ws" ] && ws=$(ws_uuid "$ws"); started="opened new workspace"
     else
       log "failed to open workspace for $ref: $out"
     fi

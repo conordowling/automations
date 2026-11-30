@@ -589,6 +589,21 @@ def cmux(*args):
     return subprocess.run([CMUX, *args], capture_output=True, text=True, timeout=15, env=env)
 
 
+def ws_uuid(ref):
+    """UUID of the workspace with this short ref, or the ref if it isn't listed. Save UUIDs:
+    cmux renumbers refs every launch but keeps UUIDs through its session restore."""
+    if not ref:
+        return ref
+    try:
+        for line in cmux("workspace", "list", "--id-format", "both").stdout.splitlines():
+            f = line.lstrip("* ").split()
+            if len(f) > 1 and f[0] == ref:
+                return f[1]
+    except subprocess.SubprocessError:
+        pass
+    return ref
+
+
 def ws_group(name):
     """Ref of the sidebar group for a workspace name's type, created on first use; None if
     the name has no group (share/pr-watchers/workspace-groups, as bin/pr-*-watcher.sh)."""
@@ -778,7 +793,7 @@ def launch_agent(key, kind, repo, instruction):
                    "--layout", json.dumps(layout), "--focus", "false")
         if out.returncode:
             raise RuntimeError(out.stderr.strip()[:200] or "cmux new-workspace failed")
-        ws_id = next((l.split()[1] for l in out.stdout.splitlines() if l.startswith("OK")), None)
+        ws_id = ws_uuid(next((l.split()[1] for l in out.stdout.splitlines() if l.startswith("OK")), None))
         db.execute("begin")
         if ws_id:
             spaces = json.loads(w["workspaces"] or "{}")
