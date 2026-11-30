@@ -1,0 +1,8 @@
+# Sidebar groups for cmux workspaces, picked by the emoji the workspace name starts with.
+# Tab-separated: name prefix, group id (stable; cmux dedupes groups by it), group name.
+📝	self-review	📝 Self-review
+👀	reviews	👀 Reviews
+🔧	fixer	🔧 Fixer
+🛠	tickets	🎫 Tickets
+💬	tickets	🎫 Tickets
+📣	tickets	🎫 Tickets

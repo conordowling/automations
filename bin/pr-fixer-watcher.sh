@@ -26,6 +26,9 @@ log() { echo "$(date '+%F %T') $*"; }
 # Add an update to the inbox (bin/inbox). Never lets an inbox problem fail the watcher.
 inbox_post() { "$HOME/.local/bin/inbox" post "$@" >/dev/null 2>&1 || true; }
 
+# Sidebar group per workspace type (ws_group). Grouping is cosmetic, so a missing helper is fine.
+. "$HOME/.local/share/pr-watchers/workspace-group.sh" 2>/dev/null || ws_group() { :; }
+
 # Short name for a repo in workspace names, from share/pr-watchers/repo-short-names.
 short_repo() {
   awk -v r="$1" '!/^#/ && $1==r {print $2; f=1; exit} END {if (!f) print r}' \
@@ -172,7 +175,8 @@ Fix these in the worktree on the PR branch. Run \`git fetch origin\` first and r
     layout=$(jq -nc --arg cmd "$cmd" --arg url "$url" '{direction:"horizontal",split:0.5,children:[
       {pane:{surfaces:[{type:"terminal",command:$cmd}]}},
       {pane:{surfaces:[{type:"browser",url:$url}]}}]}')
-    if out=$("$CM" new-workspace --name "$title_ws" --cwd "$wt" --layout "$layout" --focus false 2>&1); then
+    group=$(ws_group "$title_ws")
+    if out=$("$CM" new-workspace --name "$title_ws" --cwd "$wt" ${group:+--group "$group"} --layout "$layout" --focus false 2>&1); then
       ws=$(echo "$out" | awk '/^OK/ {print $2}'); started="opened new workspace"
     else
       log "failed to open workspace for $ref: $out"

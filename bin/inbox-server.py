@@ -34,6 +34,7 @@ ALLOWED_HOSTS = {f"localhost:{PORT}", f"127.0.0.1:{PORT}"}
 ALLOWED_ORIGINS = {f"http://{h}" for h in ALLOWED_HOSTS}
 BIN = Path(__file__).resolve().parent
 CMUX = "/Applications/cmux.app/Contents/Resources/bin/cmux"
+GROUPS_FILE = Path.home() / ".local/share/pr-watchers/workspace-groups"
 STARTERS = {"self-review": "pr-authored-watcher", "fixer": "pr-fixer-watcher", "review": "pr-review-watcher"}
 os.environ["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + os.environ.get("PATH", "")
 
@@ -588,6 +589,23 @@ def cmux(*args):
     return subprocess.run([CMUX, *args], capture_output=True, text=True, timeout=15, env=env)
 
 
+def ws_group(name):
+    """Ref of the sidebar group for a workspace name's type, created on first use; None if
+    the name has no group (share/pr-watchers/workspace-groups, as bin/pr-*-watcher.sh)."""
+    try:
+        rows = [l.split("\t") for l in GROUPS_FILE.read_text().splitlines() if l and not l.startswith("#")]
+        gid, gname = next((r[1], r[2]) for r in rows if len(r) == 3 and name.startswith(r[0]))
+        out = cmux("workspace-group", "list", "--json")
+        ref = next((g["ref"] for g in json.loads(out.stdout)["groups"]
+                    if g.get("external_id") == gid or g.get("name") == gname), None)
+        if not ref:
+            out = cmux("workspace-group", "create", "--external-id", gid, "--name", gname, "--json")
+            ref = json.loads(out.stdout)["group"]["ref"]
+        return ref
+    except (OSError, StopIteration, ValueError, KeyError, subprocess.SubprocessError):
+        return None
+
+
 def pr_target(db, ref):
     """(owner/repo, num, workspaces) for one of my PRs or a review request, by repo#num."""
     row = db.execute("select repo_full, num, workspaces from prs where ref = ?", (ref,)).fetchone()
@@ -755,7 +773,9 @@ def launch_agent(key, kind, repo, instruction):
             panes.append({"pane": {"surfaces": [{"type": "browser", "url": url}]}})
         layout = {"direction": "horizontal", "split": 0.5, "children": panes} if len(panes) > 1 else panes[0]
         name = f"{AGENT_KINDS[kind][0]} [{key if not key.startswith('pr:') else key[3:]}] {short_title(w['title'])}"
-        out = cmux("new-workspace", "--name", name, "--cwd", str(cwd), "--layout", json.dumps(layout), "--focus", "false")
+        group = ws_group(name)
+        out = cmux("new-workspace", "--name", name, "--cwd", str(cwd), *(["--group", group] if group else []),
+                   "--layout", json.dumps(layout), "--focus", "false")
         if out.returncode:
             raise RuntimeError(out.stderr.strip()[:200] or "cmux new-workspace failed")
         ws_id = next((l.split()[1] for l in out.stdout.splitlines() if l.startswith("OK")), None)

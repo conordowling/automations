@@ -1,5 +1,6 @@
 #!/bin/bash
-# When a PR the watchers opened workspaces for is merged or closed: closes its
+# Files workspaces into their type's sidebar group. When a PR the watchers opened
+# workspaces for is merged or closed: closes its
 # self-review, review and fixer workspaces, removes the fixer worktree and its
 # fix/pr-<num> branch, and drops the watchers' state for it. A worktree with
 # uncommitted changes or commits the PR never got is left alone (with its
@@ -24,6 +25,9 @@ log() { echo "$(date '+%F %T') $*"; }
 # Add an update to the inbox (bin/inbox). Never lets an inbox problem fail the watcher.
 inbox_post() { "$HOME/.local/bin/inbox" post "$@" >/dev/null 2>&1 || true; }
 
+# Sidebar group per workspace type (ws_group). Grouping is cosmetic, so a missing helper is fine.
+. "$HOME/.local/share/pr-watchers/workspace-group.sh" 2>/dev/null || ws_group() { :; }
+
 # One run at a time: removing a large worktree can outlast the interval.
 LOCK="$STATE_DIR/lock"
 if ! mkdir "$LOCK" 2>/dev/null; then
@@ -35,6 +39,16 @@ export CMUX_SOCKET_PATH
 CMUX_SOCKET_PATH=$(cat "$HOME/Library/Application Support/cmux/last-socket-path" 2>/dev/null)
 "$CM" ping >/dev/null 2>&1 || { log "cmux not reachable"; exit 0; }
 WORKSPACES=$("$CM" workspace list 2>/dev/null) || { log "workspace list failed"; exit 0; }
+
+# File each workspace into its type's sidebar group. New ones are filed when opened; this
+# catches older ones, ones opened by hand, and any a cmux restart left out.
+grouped=$("$CM" workspace-group list --json 2>/dev/null | jq -r '.groups[].member_workspace_refs[]')
+awk '{id=$1; if ($1=="*") id=$2; line=$0; sub(/^[* ] *[^ ]+ +/,"",line); sub(/ +\[selected\]$/,"",line); print id "\t" line}' <<<"$WORKSPACES" |
+  while IFS=$'\t' read -r ws name; do
+    grep -qxF "$ws" <<<"$grouped" && continue
+    group=$(ws_group "$name"); [ -n "$group" ] || continue
+    "$CM" workspace-group add --group "$group" --workspace "$ws" >/dev/null 2>&1 && log "grouped $ws ($name)"
+  done
 
 # Every PR some watcher keeps state for, as owner__repo__num.
 keys=$( { ls $WS_DIRS 2>/dev/null; ls "$FIXER/handled" 2>/dev/null; } | grep -E '^[^_]+__.+__[0-9]+$' | sort -u)
