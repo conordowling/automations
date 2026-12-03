@@ -34,7 +34,8 @@ header h1 { font-size: 15px; margin: 0 6px 0 0; }
 .fresh.err { color: var(--red); }
 #banner { display: none; background: var(--amber); color: #000; padding: 4px 16px; font-size: 12px; }
 main { padding: 12px 16px 40px; }
-.board { display: grid; grid-template-columns: repeat(6, minmax(190px, 1fr)) 12px minmax(190px, 1fr);
+.board { display: grid;
+  grid-template-columns: minmax(190px, 1fr) 12px repeat(6, minmax(190px, 1fr)) 12px minmax(190px, 1fr);
   gap: 10px; align-items: start; overflow-x: auto; }
 .divider { border-left: 1px dashed var(--line); align-self: stretch; margin-left: 5px; }
 .lane { background: var(--chip); border-radius: 10px; display: flex; flex-direction: column;
@@ -125,6 +126,27 @@ details.fold > summary { cursor: pointer; font-size: 11px; text-transform: upper
 #toast { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); background: var(--text);
   color: var(--bg); padding: 6px 12px; border-radius: 6px; font-size: 12px; display: none; z-index: 3; }
 #toast.err { background: var(--red); color: #fff; }
+#brain { display: flex; gap: 10px; align-items: baseline; padding: 8px 16px; border-bottom: 1px solid var(--line);
+  cursor: pointer; font-size: 12px; }
+#brain:hover .sum { color: var(--text); }
+#brain .when { color: var(--muted); white-space: nowrap; }
+#brain .when.err { color: var(--red); white-space: normal; }
+#brain .sum { flex: 1; min-width: 0; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical; overflow: hidden; }
+#brain.open .sum { display: block; color: var(--text); }
+#brain .considered { margin: 6px 0 0; padding: 0; list-style: none; color: var(--muted); }
+#brain .considered b { color: var(--text); font-weight: 600; margin-right: 4px; }
+#brain .n { white-space: nowrap; }
+.proposal .why { margin: 4px 0; }
+.proposal .evidence { display: flex; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.proposal .evidence a, .proposal .evidence .linkish { color: var(--accent); }
+.mini .row1 .chip { white-space: nowrap; }
+.mini .row1 .key.ws { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.proposal details { margin-top: 6px; font-size: 12px; }
+.proposal details summary { cursor: pointer; color: var(--muted); }
+.proposal pre { white-space: pre-wrap; font: inherit; margin: 4px 0 0; padding: 6px 8px; background: var(--bg);
+  border-radius: 5px; }
+.prio-high { color: var(--red); } .prio-medium { color: var(--amber); } .prio-low { color: var(--muted); }
 </style>
 </head>
 <body>
@@ -140,17 +162,22 @@ details.fold > summary { cursor: pointer; font-size: 11px; text-transform: upper
   <button class="btn" id="linear-refresh" title="Sync Linear now (takes about a minute)">Refresh Linear</button>
   <button class="btn" id="readall">Mark all read</button>
 </header>
+<div id="brain"></div>
 <div id="toast"></div>
 <main id="main"></main>
 <script>
 "use strict";
-// Left to right in the order a PR usually moves; review requests (other people's PRs) last.
+// Brain's proposals first; then left to right in the order a PR usually moves; review
+// requests (other people's PRs) last. Dividers set off the first and last lanes.
 const LANES = [
+  ["proposals", "🧠 Proposals"],
   ["not_started", "Not started"], ["draft", "Drafts"], ["needs_you", "Needs you"], ["waiting", "Waiting on others"],
   ["ready", "Ready to merge"], ["done", "Done (3 days)"], ["reviews", "Review requests"],
 ];
+const DIVIDER_BEFORE = new Set(["not_started", "reviews"]);
 const EXTRA_LANES = [["snoozed", "Snoozed"], ["archived", "Archived"]];
-const HOT = new Set(["needs_you", "reviews"]);
+const HOT = new Set(["proposals", "needs_you", "reviews"]);
+let brainOpen = false;
 const expanded = new Set();
 let shortNames = {};
 
@@ -322,6 +349,64 @@ function miniReview(r) {
   return c;
 }
 
+// --- Brain (docs/plans/2026-12-02-brain-design.md): read-only until stage 2 adds Accept ---
+
+const KIND_LABELS = { nudge: "👉 nudge", start_ticket: "🛠 start", fix_pr: "🔧 fix", self_review: "📝 self-review" };
+
+// An evidence item as a link: its URL, else the PR or workstream it names, else plain text.
+function evidenceLink(e, s) {
+  const label = e.ref || (e.event_id ? `event ${e.event_id}` : e.source);
+  if (e.url) return el("a", { href: e.url, text: label });
+  const pr = s.workstreams.flatMap(w => w.prs).find(p => p.ref === e.ref);
+  if (pr) return el("a", { href: pr.url, text: shortRef(pr) });
+  if (s.workstreams.some(w => w.key === e.ref))
+    return el("button", { class: "linkish", text: label, onclick: (ev) => { ev.stopPropagation(); openItem(e.ref); } });
+  return el("span", { text: label });
+}
+
+function miniProposal(p) {
+  const c = el("div", { class: "mini", title: p.why },
+    el("div", { class: "row1" }, el("span", { class: "chip", text: KIND_LABELS[p.kind] || p.kind }),
+      el("span", { class: "key ws", text: (p.workstream || "").replace(/^pr:/, "") })),
+    el("div", { class: "t", text: p.title }),
+    el("span", { class: "sig" }, el("span", { class: `prio-${p.priority}`, text: p.priority || "" }), ago(p.created_at)));
+  c.addEventListener("click", () => openLane("proposals", `proposal:${p.id}`));
+  return c;
+}
+
+function proposalCard(p, s) {
+  const c = el("div", { class: "card proposal", "data-key": `proposal:${p.id}` },
+    el("div", { class: "top" }, el("span", { class: "chip", text: KIND_LABELS[p.kind] || p.kind }),
+      el("span", { class: "title", text: p.title }),
+      el("span", { class: `status prio-${p.priority}`, text: p.priority || "" })),
+    el("div", { class: "why", text: p.why }));
+  if (p.evidence.length) c.append(el("div", { class: "evidence" }, "Evidence:", ...p.evidence.map(e => evidenceLink(e, s))));
+  if (p.prompt) c.append(el("details", {}, el("summary", { text: "Brief for the agent" }), el("pre", { text: p.prompt })));
+  c.append(el("div", { class: "evidence" },
+    p.workstream ? evidenceLink({ ref: p.workstream }, s) : null, p.repo ? el("span", { text: p.repo }) : null,
+    el("span", { text: `proposed ${ago(p.created_at)}${p.updated_at !== p.created_at ? `, still standing ${ago(p.updated_at)}` : ""}` })));
+  return c;
+}
+
+// The strip under the header: when Brain last thought, what it thinks, and (opened) what it
+// looked at and passed over.
+function renderBrain(b) {
+  const strip = document.getElementById("brain");
+  strip.classList.toggle("open", brainOpen);
+  if (!b.last) { strip.replaceChildren(el("span", { class: "when", text: "🧠 Brain hasn't run yet" })); return; }
+  const when = b.failures
+    ? el("span", { class: "when err", title: b.last.error || "",
+        text: `🧠 Brain ${b.good ? `stale since ${ago(b.good.finished_at)}` : "has never succeeded"}: ${(b.last.error || "failed").slice(0, 90)}` })
+    : el("span", { class: "when", text: `🧠 ${ago(b.good.finished_at)}` });
+  const sum = el("div", { class: "sum" }, b.good ? b.good.summary : "");
+  if (brainOpen && b.good && b.good.considered.length)
+    sum.append(el("ul", { class: "considered" }, ...b.good.considered.map(c => el("li", {}, el("b", { text: c.item }), c.reason || ""))));
+  const n = b.proposals.length;
+  const count = el("button", { class: "linkish n", text: `${n} proposal${n === 1 ? "" : "s"} ⤢`,
+    onclick: (ev) => { ev.stopPropagation(); openLane("proposals"); } });
+  strip.replaceChildren(when, sum, count);
+}
+
 // View state lives in the URL hash (#lane=ready), so a reload keeps it.
 let pendingCard = null;
 function currentLane() { return new URLSearchParams(location.hash.slice(1)).get("lane"); }
@@ -446,9 +531,12 @@ function render(s) {
   const lin = m.linear_error ? `Linear: ${m.linear_error}` : `Linear ${ago(m.linear_synced_at) || "not synced yet"}`;
   fresh.textContent = `${gh} · ${lin}`;
   fresh.classList.toggle("err", !!(m.gh_error || m.linear_error));
+  renderBrain(s.brain);
 
   const main = document.getElementById("main");
-  const items = (id) => id === "reviews" ? s.reviews : (by[id] || []);
+  const items = (id) => id === "reviews" ? s.reviews : id === "proposals" ? s.brain.proposals : (by[id] || []);
+  const fullCard = (id, it) => id === "reviews" ? reviewCard(it) : id === "proposals" ? proposalCard(it, s) : card(it);
+  const miniFor = (id, it) => id === "reviews" ? miniReview(it) : id === "proposals" ? miniProposal(it) : miniCard(it, id);
   const lane = currentLane();
   const label = [...LANES, ...EXTRA_LANES].find(([id]) => id === lane)?.[1];
   const alerts = (s.inbox_events || []).map(e => el("div", { class: "card unread" }, el("span", { class: "bad", text: e.text })));
@@ -474,7 +562,7 @@ function render(s) {
       button("← Board", "Back to the board (Esc)", closeLane),
       el("h2", { text: `${label} · ${list.length}`, title: "Back to the board", onclick: closeLane })));
     if (!list.length) main.append(el("div", { class: "empty", text: "Nothing here." }));
-    for (const it of list) main.append(lane === "reviews" ? reviewCard(it) : card(it));
+    for (const it of list) main.append(fullCard(lane, it));
     if (pendingCard) {
       const target = [...main.querySelectorAll(".card")].find(c => c.dataset.key === pendingCard);
       pendingCard = null;
@@ -489,13 +577,14 @@ function render(s) {
   main.className = "";
   const board = el("div", { class: "board" });
   for (const [id, name] of LANES) {
-    if (id === "reviews") board.append(el("div", { class: "divider" }));
+    if (DIVIDER_BEFORE.has(id)) board.append(el("div", { class: "divider" }));
     const list = items(id);
     const head = el("button", { class: `lane-head${HOT.has(id) && list.length ? " hot" : ""}`, title: `Open ${name}`,
       onclick: () => openLane(id) }, `${name} `, el("b", { text: String(list.length) }), el("span", { class: "open", text: "⤢" }));
     const body = el("div", { class: "lane-body", "data-lane": id });
-    if (!list.length) body.append(el("div", { class: "lane-empty", text: id === "needs_you" ? "Nothing needs you." : "Empty" }));
-    for (const it of list) body.append(id === "reviews" ? miniReview(it) : miniCard(it, id));
+    if (!list.length) body.append(el("div", { class: "lane-empty",
+      text: id === "needs_you" ? "Nothing needs you." : id === "proposals" ? "Nothing to propose." : "Empty" }));
+    for (const it of list) body.append(miniFor(id, it));
     board.append(el("section", { class: "lane" }, head, body));
   }
   const extras = el("div", { class: "more-lanes" });
@@ -522,6 +611,7 @@ async function poll() {
 }
 poll.now = () => { clearTimeout(poll.timer); poll(); };
 poll();
+document.getElementById("brain").addEventListener("click", () => { brainOpen = !brainOpen; lastState && render(lastState); });
 document.getElementById("readall").addEventListener("click", (ev) => act("read", { all: true }, ev.target));
 document.getElementById("linear-refresh").addEventListener("click", (ev) => act("refresh-linear", {}, ev.target));
 setInterval(() => lastState && render(lastState), 60e3);  // keep "5m ago" labels current
