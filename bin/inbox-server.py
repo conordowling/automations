@@ -54,6 +54,16 @@ create table if not exists events (
   created_at text, read integer default 0);
 create index if not exists events_ws on events(workstream, created_at);
 create table if not exists meta (key text primary key, value text);
+create table if not exists proposals (
+  id integer primary key, key text, kind text, title text, why text, evidence text,
+  evidence_hash text, workstream text, repo text, prompt text, priority text,
+  state text default 'open', run_id integer, reason text,
+  created_at text, updated_at text, expires_at text);
+create index if not exists proposals_key on proposals(key, state);
+create table if not exists brain_runs (
+  id integer primary key, started_at text, finished_at text, status text, error text,
+  summary text, considered text, session_id text, transcript text, input_hash text,
+  proposals integer, skipped integer default 0);
 """
 # Columns added after the first release; migrate() adds any an existing db lacks.
 PR_EXTRA_COLUMNS = {"bot_unresolved": "integer", "fixer_state": "text", "fixer_ahead": "integer",
@@ -561,7 +571,7 @@ def state(db):
         "select * from events where workstream = 'inbox' and created_at > ? order by id desc limit 5",
         (meta.get("gh_synced_at") or "",))]
     return {"workstreams": workstreams, "reviews": reviews, "meta": meta, "repos": local_repos(),
-            "inbox_events": inbox_events, "short_names": short_names()}
+            "inbox_events": inbox_events, "short_names": short_names(), "brain": brain_state(db)}
 
 
 # --- Actions (POST /api/<name>, token-checked) ---------------------------------------------
@@ -840,6 +850,168 @@ ACTIONS = {"agent": act_agent, "focus-ticket": act_focus_ticket, "refresh-linear
            "archive": act_archive}
 
 
+# --- Brain (docs/plans/2026-12-02-brain-design.md) ---------------------------------------
+
+BRAIN_KINDS = {"nudge", "start_ticket", "fix_pr", "self_review"}  # more arrive in stage 3
+BRAIN_MAX_OPEN = 8
+BRAIN_EVENTS_SINCE = timedelta(hours=24)
+BRAIN_DECIDED_DAYS = 14
+
+
+def brain_input(db):
+    """The tick's view of the world: what the page sees, minus what Brain doesn't need, plus
+    its own proposals and my decisions on them. `hash` covers only what a tick should react
+    to, not the clock or Brain's own bookkeeping, so an unchanged inbox hashes the same."""
+    s = state(db)
+    since = (datetime.now(timezone.utc) - BRAIN_EVENTS_SINCE).isoformat()
+    for w in s["workstreams"]:
+        w.pop("linear_description", None)  # the tick reads the full ticket in stage 3
+        w["events"] = [e for e in w["events"] if not e["read"] or e["created_at"] > since][:10]
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=BRAIN_DECIDED_DAYS)).isoformat()
+    proposals = [dict(p) for p in db.execute(
+        "select key, kind, title, why, workstream, repo, state, reason, updated_at from proposals "
+        "where state = 'open' or (state in ('rejected', 'accepted') and updated_at > ?) order by id", (cutoff,))]
+    decisions = [(p["key"], p["state"], p["reason"]) for p in proposals if p["state"] != "open"]
+    world = json.dumps([s["workstreams"], s["reviews"], s["inbox_events"], decisions], sort_keys=True)
+    last = db.execute("select max(started_at) from brain_runs where status = 'ok'").fetchone()[0]
+    return {"now": now(), "weekday": datetime.now().strftime("%A"), "last_tick": last,
+            "hash": hashlib.sha1(world.encode()).hexdigest()[:16],
+            "workstreams": s["workstreams"], "reviews": s["reviews"], "repos": s["repos"],
+            "inbox_alerts": s["inbox_events"], "proposals": proposals}
+
+
+def evidence_hash(evidence):
+    refs = sorted(f"{e.get('source')}:{e.get('ref') or e.get('event_id') or e.get('url')}"
+                  for e in evidence if isinstance(e, dict))
+    return hashlib.sha1("\n".join(refs).encode()).hexdigest()[:16]
+
+
+def check_reply(reply, db):
+    """The tick's reply, checked against the shape in share/brain/prompt.md. Raises
+    ValueError naming the first problem; nothing is written for a bad reply."""
+    if not isinstance(reply, dict) or not isinstance(reply.get("summary"), str):
+        raise ValueError("reply needs a summary string")
+    considered = reply.setdefault("considered", [])
+    if not isinstance(considered, list) or not all(isinstance(c, dict) and isinstance(c.get("item"), str)
+                                                   for c in considered):
+        raise ValueError("considered must be a list of {item, reason}")
+    proposals = reply.setdefault("proposals", [])
+    if not isinstance(proposals, list) or len(proposals) > BRAIN_MAX_OPEN:
+        raise ValueError(f"proposals must be a list of at most {BRAIN_MAX_OPEN}")
+    repos, keys = set(local_repos()), set()
+    for p in proposals:
+        where = f"proposal {p.get('key')!r}" if isinstance(p, dict) else "a proposal"
+        if not isinstance(p, dict) or not all(isinstance(p.get(k), str) and p[k] for k in ("key", "kind", "title", "why")):
+            raise ValueError(f"{where} needs key, kind, title and why")
+        if p["kind"] not in BRAIN_KINDS:
+            raise ValueError(f"{where}: unknown kind {p['kind']}")
+        if p["key"] in keys:
+            raise ValueError(f"{where}: duplicate key")
+        keys.add(p["key"])
+        if p.get("repo") and p["repo"] not in repos:
+            raise ValueError(f"{where}: no local repo {p['repo']}")
+        if p.get("workstream") and not db.execute("select 1 from workstreams where key = ?",
+                                                  (p["workstream"],)).fetchone():
+            raise ValueError(f"{where}: unknown workstream {p['workstream']}")
+        if p["kind"] != "nudge" and not p.get("workstream"):
+            raise ValueError(f"{where}: {p['kind']} needs a workstream")
+        if p["kind"] == "start_ticket" and not p.get("repo"):
+            raise ValueError(f"{where}: start_ticket needs a repo")
+        if not isinstance(p.setdefault("evidence", []), list):
+            raise ValueError(f"{where}: evidence must be a list")
+    return reply
+
+
+def brain_ingest(db, run, reply):
+    """Write one tick: its run row and its proposals. The reply is the full set Brain stands
+    behind now, so open proposals it left out are superseded. A rejected key stays rejected
+    until its evidence changes."""
+    t = now()
+    db.execute("begin")
+    run_id = db.execute(
+        "insert into brain_runs (started_at, finished_at, status, error, summary, considered, session_id, "
+        "transcript, input_hash, proposals) values (?,?,?,?,?,?,?,?,?,?)",
+        (run["started_at"], t, run["status"], run.get("error"), reply["summary"] if reply else None,
+         json.dumps(reply["considered"]) if reply else None, run.get("session_id"), run.get("transcript"),
+         run.get("input_hash"), len(reply["proposals"]) if reply else 0)).lastrowid
+    if reply:
+        kept = set()
+        for p in reply["proposals"]:
+            h = evidence_hash(p["evidence"])
+            rejected = db.execute("select evidence_hash from proposals where key = ? and state = 'rejected' "
+                                  "order by id desc limit 1", (p["key"],)).fetchone()
+            if rejected and rejected["evidence_hash"] == h:
+                continue
+            hours = p.get("expires_in_hours")
+            hours = min(hours, 168) if isinstance(hours, (int, float)) and hours > 0 else 48
+            expires = (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat(timespec="seconds")
+            fields = (p["kind"], p["title"], p["why"], json.dumps(p["evidence"]), h, p.get("workstream"),
+                      p.get("repo"), p.get("prompt"), p.get("priority"), run_id, t, expires)
+            row = db.execute("select id from proposals where key = ? and state = 'open'", (p["key"],)).fetchone()
+            if row:
+                db.execute("update proposals set kind=?, title=?, why=?, evidence=?, evidence_hash=?, workstream=?, "
+                           "repo=?, prompt=?, priority=?, run_id=?, updated_at=?, expires_at=? where id = ?",
+                           (*fields, row["id"]))
+                kept.add(row["id"])
+            else:
+                kept.add(db.execute(
+                    "insert into proposals (kind, title, why, evidence, evidence_hash, workstream, repo, prompt, "
+                    "priority, run_id, updated_at, expires_at, key, created_at) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (*fields, p["key"], t)).lastrowid)
+        for (pid,) in db.execute("select id from proposals where state = 'open'").fetchall():
+            if pid not in kept:
+                db.execute("update proposals set state = 'superseded', updated_at = ? where id = ?", (t, pid))
+    db.execute("update proposals set state = 'expired', updated_at = ? where state = 'open' and expires_at < ?",
+               (t, t))
+    db.execute("commit")
+    return run_id
+
+
+def brain_state(db):
+    """For the page: the latest tick, the last good one, failures since it, and the open
+    proposals, most urgent first."""
+    run = lambda r: {**dict(r), "considered": json.loads(r["considered"] or "[]")} if r else None
+    last = db.execute("select * from brain_runs where skipped = 0 order by id desc limit 1").fetchone()
+    good = db.execute("select * from brain_runs where status = 'ok' order by id desc limit 1").fetchone()
+    failures = 0
+    for r in db.execute("select status from brain_runs where skipped = 0 order by id desc limit 10"):
+        if r["status"] == "ok":
+            break
+        failures += 1
+    proposals = []
+    for p in db.execute("select * from proposals where state = 'open' order by "
+                        "case priority when 'high' then 0 when 'medium' then 1 else 2 end, id"):
+        p = dict(p)
+        p["evidence"] = json.loads(p["evidence"] or "[]")
+        proposals.append(p)
+    return {"last": run(last), "good": run(good), "failures": failures, "proposals": proposals}
+
+
+def brain_ingest_cli(args):
+    """brain-ingest --run <run.json> [--reply <reply.txt>] [--dry-run]: check a tick's reply
+    and write it with its run record. With no reply, or a bad one, only the run is recorded,
+    as failed. Exits 1 for a failed tick."""
+    dry = "--dry-run" in args
+    args = [a for a in args if a != "--dry-run"]
+    opts = dict(zip(args[::2], args[1::2]))
+    run = json.loads(Path(opts["--run"]).read_text())
+    db = connect()
+    reply = None
+    if run.get("status") == "ok":
+        try:
+            text = Path(opts["--reply"]).read_text()
+            start, end = text.find("{"), text.rfind("}")  # replies sometimes come wrapped in a fence
+            reply = check_reply(json.loads(text[start:end + 1]) if start >= 0 else None, db)
+        except (OSError, KeyError, ValueError) as e:  # JSONDecodeError is a ValueError
+            run.update(status="failed", error=f"bad reply: {e}"[:300])
+    if dry:
+        print(json.dumps({"run": run, "reply": reply}, indent=1))
+    else:
+        run_id = brain_ingest(db, run, reply)
+        print(f"run {run_id}: " + (f"ok, {len(reply['proposals'])} proposals" if reply else f"failed ({run.get('error')})"))
+    return 0 if reply else 1
+
+
 # --- HTTP -------------------------------------------------------------------------------
 
 class Handler(BaseHTTPRequestHandler):
@@ -918,6 +1090,12 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     DB.parent.mkdir(parents=True, exist_ok=True)
     migrate(connect())
+    # Subcommands for bin/brain-tick.sh; with none, run the server.
+    if sys.argv[1:2] == ["brain-input"]:
+        print(json.dumps(brain_input(connect()), separators=(",", ":")))
+        return 0
+    if sys.argv[1:2] == ["brain-ingest"]:
+        return brain_ingest_cli(sys.argv[2:])
     global TOKEN
     TOKEN = token()
     threading.Thread(target=github_loop, daemon=True).start()
