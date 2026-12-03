@@ -1,0 +1,272 @@
+<title>EOD Parking Report</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: single reading column. Start-tomorrow strip, park list with copyable commands, PRs, Linear mismatches, Slack, small footer notes. */
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --fg: #16202b;
+  --muted: #5d6b7a;
+  --line: #dde2e8;
+  --accent: #1d5fd1;
+  --good: #1b7f4b;
+  --good-bg: #e2f4ea;
+  --warn: #9a6200;
+  --warn-bg: #fdf0d2;
+  --bad: #b3261e;
+  --bad-bg: #fbe3e1;
+  --idle-bg: #eceff3;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f151c; --surface: #172029; --fg: #e6ebf1; --muted: #93a1b0; --line: #26323e;
+    --accent: #6ea2ff; --good: #5bd08e; --good-bg: #16352a; --warn: #f0b94d; --warn-bg: #3a2c10;
+    --bad: #ff8b82; --bad-bg: #40191a; --idle-bg: #212c37; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f151c; --surface: #172029; --fg: #e6ebf1; --muted: #93a1b0; --line: #26323e;
+  --accent: #6ea2ff; --good: #5bd08e; --good-bg: #16352a; --warn: #f0b94d; --warn-bg: #3a2c10;
+  --bad: #ff8b82; --bad-bg: #40191a; --idle-bg: #212c37; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 15px; line-height: 1.5; }
+.wrap {
+  max-width: 920px; margin: 0 auto; padding-block: 32px 56px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: flex; flex-direction: column; gap: 32px;
+}
+header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px 24px; }
+h1 { font-size: 28px; font-weight: 600; margin: 0; letter-spacing: -0.01em; text-wrap: balance; }
+.date { font-family: var(--font-mono); font-size: 13px; color: var(--muted); }
+h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 0 0 12px; }
+a { color: var(--accent); text-decoration: none; }
+a:hover, a:focus-visible { text-decoration: underline; }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+.mono { font-family: var(--font-mono); font-size: 13px; }
+
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; }
+.stat { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; }
+.stat b { display: block; font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.stat span { font-size: 12px; color: var(--muted); }
+.stat.bad b { color: var(--bad); }
+
+.first { display: flex; flex-direction: column; gap: 10px; counter-reset: p; padding: 0; margin: 0; list-style: none; }
+.first li { counter-increment: p; display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 14px; }
+.first li::before { content: counter(p); font-family: var(--font-mono); font-weight: 500; color: var(--accent); font-size: 18px; line-height: 1.3; }
+.first .t { font-weight: 600; }
+.first .why { color: var(--muted); margin-top: 2px; }
+
+.pill { display: inline-block; font-size: 12px; font-weight: 500; padding: 1px 8px; border-radius: 999px; background: var(--idle-bg); color: var(--muted); white-space: nowrap; }
+.pill.good { background: var(--good-bg); color: var(--good); }
+.pill.warn { background: var(--warn-bg); color: var(--warn); }
+.pill.bad { background: var(--bad-bg); color: var(--bad); }
+
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+.col { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 14px; min-width: 0; }
+.col h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; display: flex; justify-content: space-between; gap: 8px; }
+.col h3 span { font-family: var(--font-mono); font-weight: 400; color: var(--muted); font-size: 13px; }
+.col ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.col li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; font-size: 14px; }
+.col li .src { font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+.col li .ti { overflow-wrap: anywhere; }
+.col li .ti em { font-style: normal; font-size: 12px; margin-left: 4px; }
+.note { color: var(--muted); font-size: 13px; margin: 10px 0 0; }
+
+/* Park list: one row per repo/worktree, colored left edge by risk, with a copyable command. */
+.park { list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.park li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 12px 14px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; }
+.park li:last-child { border-bottom: 0; }
+.park li.risk { border-left-color: var(--bad); }
+.park li.check { border-left-color: var(--warn); }
+.park .where { font-family: var(--font-mono); font-size: 13px; overflow-wrap: anywhere; }
+.park .where b { font-weight: 500; }
+.park .where .br { color: var(--muted); }
+.park .what { overflow-wrap: anywhere; }
+.cmd { display: flex; align-items: flex-start; gap: 8px; background: var(--idle-bg); border-radius: 4px; padding: 6px 8px; min-width: 0; }
+.cmd code { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.copy { flex: none; font: 500 12px var(--font-body); color: var(--accent); background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 1px 8px; cursor: pointer; }
+.copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* Tick-off: the script below appends a .tick checkbox to every [data-task] item. */
+.first li:has(.tick) { grid-template-columns: 28px minmax(0, 1fr) 22px; }
+.park li:has(.tick), .col li:has(.tick) { grid-template-columns: minmax(0, 1fr) 22px; column-gap: 8px; }
+.park li:has(.tick) > :not(.tick), .col li:has(.tick) > :not(.tick) { grid-column: 1; }
+.tick { grid-column: -2; grid-row: 1; justify-self: end; margin: 2px 0 0; width: 17px; height: 17px; accent-color: var(--accent); cursor: pointer; }
+.done > :not(.tick), .done::before { opacity: 0.5; }
+.done .t, .done .what, .done .ti { text-decoration: line-through; }
+.tally { float: right; font-family: var(--font-mono); font-weight: 400; text-transform: none; letter-spacing: 0; }
+footer { color: var(--muted); font-size: 13px; display: flex; flex-direction: column; gap: 4px; border-top: 1px solid var(--line); padding-top: 16px; }
+</style>
+
+<div class="wrap" data-day="2026-11-24">
+  <header>
+    <h1>End-of-day parking report</h1>
+    <span class="date">Tuesday 2026-11-24</span>
+  </header>
+
+  <section class="stats" aria-label="Summary">
+    <div class="stat bad"><b>9</b><span>worktrees with local-only commits</span></div>
+    <div class="stat"><b>6</b><span>worktrees with real uncommitted work</span></div>
+    <div class="stat"><b>8</b><span>PRs waiting on me</span></div>
+    <div class="stat"><b>9</b><span>PRs waiting on others</span></div>
+    <div class="stat"><b>10</b><span>Linear mismatches</span></div>
+    <div class="stat"><b>1</b><span>Slack reply needed</span></div>
+  </section>
+
+  <section>
+    <h2>Start tomorrow with</h2>
+    <ol class="first">
+      <li data-task="merge-grader-v3"><div><div class="t">Clear the merges: <a href="https://github.com/klaviyo/k-repo/pull/96673">#96673</a> → <a href="https://github.com/klaviyo/k-repo/pull/96674">#96674</a>, <a href="https://github.com/klaviyo/materialized-views/pull/5589">#5589</a>, and mark <a href="https://github.com/klaviyo/k-repo/pull/98246">#98246</a> ready</div>
+        <div class="why">All approved with green CI. Push the two fixer commits (96673, 98180) first. #98246 was announced in Slack but is still a draft.</div></div></li>
+      <li data-task="slack-devteam-score-loe"><div><div class="t">Reply in #personalized-content-prism-dev-team on the new activity score effort</div>
+        <div class="why">Ankan CC'd you and Owen asked what "gradation" means. You know the bucket DynamoDB route best. There's a 12/15 variant target.</div></div></li>
+      <li data-task="linear-cleanup"><div><div class="t">Push the local-only infra commits and fix Linear statuses</div>
+        <div class="why">PERS-2557, 2546 and 2584 exist only on this machine. 3 issues have merged PRs but aren't Done, and 5 are In Progress with PRs already up for review.</div></div></li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>Park list <span class="tally" data-tally=".park"></span></h2>
+    <ol class="park">
+      <li class="risk" data-task="park-fix-98180"><span class="where"><b>pr-fixer-watcher/worktrees/k-repo-98180</b> <span class="br">fix/pr-98180</span></span><span class="what">1 commit (ebc2555) fixing #98180, not on the PR yet</span>
+        <div class="cmd"><code>git -C ~/.local/share/pr-fixer-watcher/worktrees/k-repo-98180 push origin HEAD:conordowling/pers-3425-share-prism-content-features-across</code></div></li>
+      <li class="risk" data-task="park-fix-96673"><span class="where"><b>pr-fixer-watcher/worktrees/k-repo-96673</b> <span class="br">fix/pr-96673</span></span><span class="what">1 commit (35eb412) with review nits for #96673</span>
+        <div class="cmd"><code>git -C ~/.local/share/pr-fixer-watcher/worktrees/k-repo-96673 push origin HEAD:conordowling/prism-sms-v1-drop-unsubscribe</code></div></li>
+      <li class="risk" data-task="park-pers-2557"><span class="where"><b>infrastructure-deployment/.codex-worktrees/pers-2557</b> <span class="br">(detached)</span></span><span class="what">2 PERS-2557 commits for the DynamoDB table. No remote branch has them.</span>
+        <div class="cmd"><code>git -C ~/Klaviyo/Repos/infrastructure-deployment/.codex-worktrees/pers-2557 switch -c codex/pers-2557-prism-bucket-table &amp;&amp; git -C ~/Klaviyo/Repos/infrastructure-deployment/.codex-worktrees/pers-2557 push -u origin HEAD</code></div></li>
+      <li class="risk" data-task="park-fender"><span class="where"><b>fender</b> <span class="br">codex/remove-prism-statsig-layer</span></span><span class="what">3 commits, never pushed</span>
+        <div class="cmd"><code>git -C ~/Klaviyo/Repos/fender push -u origin HEAD</code></div></li>
+      <li class="risk" data-task="park-events-metrics"><span class="where"><b>events-metrics-service</b> <span class="br">attribution-rpc-filter-calculated-dimensions</span></span><span class="what">2 commits plus 3 uncommitted files, including a new <span class="mono">builders/</span> folder</span>
+        <div class="cmd"><code>cd ~/Klaviyo/Repos/events-metrics-service &amp;&amp; git add -A metric_service &amp;&amp; git commit -m "WIP builders" &amp;&amp; git push -u origin HEAD</code></div></li>
+      <li class="check" data-task="park-scout-cron"><span class="where"><b>k-repo/.claude/worktrees/enable-scout-cron-appfile</b> <span class="br">enable-scout-cron-appfile</span></span><span class="what">1 commit plus 6 modified files that look unrelated (flow_tactics_chat, openai_client). Look at the diff before committing.</span>
+        <div class="cmd"><code>git -C ~/Klaviyo/Repos/k-repo/.claude/worktrees/enable-scout-cron-appfile diff --stat</code></div></li>
+      <li class="check" data-task="park-mv-5546"><span class="where"><b>pr-fixer-watcher/worktrees/materialized-views-5546</b> <span class="br">fix/pr-5546</span></span><span class="what">8 commits look unpushed only because #5546 was squash-merged. Diff against master, then remove the worktree.</span>
+        <div class="cmd"><code>git -C ~/.local/share/pr-fixer-watcher/worktrees/materialized-views-5546 diff origin/master --stat</code></div></li>
+    </ol>
+    <p class="note">Editor and cache clutter only, so not listed: benchmark-snippets, segmentation-service (.idea), workshop, app (.codex/). Review worktrees for other people's PRs (review-pr-5512, review-pr-5534) have nothing of yours at risk.</p>
+  </section>
+
+  <section>
+    <h2>Pull requests</h2>
+    <div class="cols">
+      <div class="col"><h3>Waiting on me <span>3</span></h3><ul>
+        <li data-task="merge-grader-v3"><span class="src">k-repo #96673 → #96674 · PERS-3377/3378</span><span class="ti"><a href="https://github.com/klaviyo/k-repo/pull/96673">sms_v1 config</a> then <a href="https://github.com/klaviyo/k-repo/pull/96674">grader v3 launch</a>. Approved, CI green. Push the fixer commit, then merge. <em class="pill good">merge</em></span></li>
+        <li data-task="pr-5589"><span class="src">materialized-views #5589 · PERS-3379</span><span class="ti"><a href="https://github.com/klaviyo/materialized-views/pull/5589">Drop events_aia_v2 features</a>. Approved, CI green, idle since 11-19. <em class="pill good">merge</em></span></li>
+        <li data-task="pr-92764"><span class="src">k-repo #92764 · PERS-2978</span><span class="ti"><a href="https://github.com/klaviyo/k-repo/pull/92764">Refresh flow image tags</a>. Draft, ValidateAppfiles, ValidateYamlUpdateTargets and buildkite failing. <em class="pill bad">3 failing</em></span></li>
+      </ul></div>
+      <div class="col"><h3>Waiting on others <span>2</span></h3><ul>
+        <li><span class="src">prism team review · PERS-3394–3398, 3425, 3409</span><span class="ti">Caching stack k-repo #97840 → #97841 → #97852 → #97890 → #98180, plus infra-deploy #507475 and #507477. All CI green.</span></li>
+        <li><span class="src">infra-deploy #487750 · PERS-2978</span><span class="ti">4 approvals. Still needs iam-autobot, appfile_cd and sdo-warden. <em class="pill warn">since 11-12</em></span></li>
+      </ul></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Linear mismatches</h2>
+    <div class="cols">
+      <div class="col"><h3>PRs merged, issue not done <span>2</span></h3><ul>
+        <li data-task="pers-3233"><span class="src">PERS-3233 · In Review</span><span class="ti">All 3 PRs merged between 11-05 and 11-09. <em class="pill warn">mark done</em></span></li>
+        <li data-task="pers-3347"><span class="src">PERS-3347 · In Review</span><span class="ti">#5546 merged 11-17. <em class="pill warn">mark done</em></span></li>
+      </ul></div>
+      <div class="col"><h3>In Progress, PR is up for review <span>1</span></h3><ul>
+        <li data-task="linear-in-review"><span class="src">PERS-3394, 3395, 3396, 3398, 3425</span><span class="ti">Each has an open, ready PR. <em class="pill warn">move to In Review</em></span></li>
+      </ul></div>
+      <div class="col"><h3>No PR or no activity <span>1</span></h3><ul>
+        <li><span class="src">PERS-3328, 3329</span><span class="ti">No PR found by ticket id, idle since 11-13. The work may be in #487750 and #92764, which are filed under PERS-2978.</span></li>
+      </ul></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Slack · today</h2>
+    <div class="cols">
+      <div class="col"><h3>#personalized-content-prism-dev-team <span>1</span></h3><ul>
+        <li data-task="slack-devteam-score-loe"><span class="src">Ankan → Owen, CC you</span><span class="ti">Effort to feed a new activity-based score into content variants. Owen asked what "gradation" means. <em class="pill bad">reply</em></span></li>
+      </ul></div>
+      <div class="col"><h3>#proj-prism-aia-internal <span>2</span></h3><ul>
+        <li><span class="src">your thread</span><span class="ti">Caching stack announcement got a +1. No questions yet.</span></li>
+        <li><span class="src">Ankan's thread</span><span class="ti">Ankan answered your 4 questions and will follow up tomorrow, aiming for a variant before 12/15.</span></li>
+      </ul></div>
+      <div class="col"><h3>#proj-prism-sms-content-personalization <span>0</span></h3><p class="note" style="margin:0">Quiet.</p></div>
+    </div>
+  </section>
+
+  <footer>
+    <span>Sources: local git facts (ok), GitHub via <span class="mono">gh</span> CLI (ok), Linear MCP (ok), Slack via Runlayer (ok, 3 channels).</span>
+    <span>Read-only run. Nothing was pushed, posted or edited. Run the commands above yourself.</span>
+  </footer>
+</div>
+
+<script>
+/* Tick-off: adds a checkbox to every [data-task] item. State is kept per day in
+   localStorage as eod:<day>:<id>, and items sharing an id tick together.
+   Copy: adds a Copy button to every .cmd block. */
+(function () {
+  var day = document.querySelector('.wrap').dataset.day;
+  var key = function (id) { return 'eod:' + day + ':' + id; };
+  var load = function (id) { try { return localStorage.getItem(key(id)) === '1'; } catch (e) { return false; } };
+  var save = function (id, on) {
+    try { if (on) localStorage.setItem(key(id), '1'); else localStorage.removeItem(key(id)); } catch (e) {}
+  };
+  var items = Array.prototype.slice.call(document.querySelectorAll('[data-task]'));
+
+  function render(id, on) {
+    items.forEach(function (li) {
+      if (li.dataset.task !== id) return;
+      li.classList.toggle('done', on);
+      li.querySelector('.tick').checked = on;
+    });
+    document.querySelectorAll('[data-tally]').forEach(function (el) {
+      var scoped = document.querySelectorAll(el.dataset.tally + ' [data-task]');
+      var done = document.querySelectorAll(el.dataset.tally + ' [data-task].done').length;
+      el.textContent = done + '/' + scoped.length + ' done';
+    });
+  }
+
+  items.forEach(function (li) {
+    var box = document.createElement('input');
+    box.type = 'checkbox';
+    box.className = 'tick';
+    box.setAttribute('aria-label', 'Mark done: ' + li.textContent.replace(/\s+/g, ' ').trim().slice(0, 80));
+    box.addEventListener('change', function () { save(li.dataset.task, box.checked); render(li.dataset.task, box.checked); });
+    li.appendChild(box);
+  });
+  items.forEach(function (li) { render(li.dataset.task, load(li.dataset.task)); });
+
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext !== false) {
+      return navigator.clipboard.writeText(text).catch(function () { return fallback(text); });
+    }
+    return fallback(text);
+  }
+  function fallback(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    var ok = false; try { ok = document.execCommand('copy'); } catch (e) {}
+    document.body.removeChild(ta);
+    return ok ? Promise.resolve() : Promise.reject();
+  }
+  document.querySelectorAll('.cmd').forEach(function (cmd) {
+    var code = cmd.querySelector('code');
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'copy';
+    btn.textContent = 'Copy';
+    btn.setAttribute('aria-label', 'Copy command');
+    btn.addEventListener('click', function () {
+      copyText(code.textContent).then(
+        function () { btn.textContent = 'Copied'; },
+        function () { btn.textContent = 'Select it'; }
+      );
+      setTimeout(function () { btn.textContent = 'Copy'; }, 1500);
+    });
+    cmd.appendChild(btn);
+  });
+})();
+</script>

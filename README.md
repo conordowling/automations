@@ -40,4 +40,4 @@ Adding an agent: drop `launchd/<label>.plist.in` (and its script in `bin/`) into
 the repo. It loads within a few seconds.
 
 Runtime state (stamps, logs, generated briefs) stays outside the repo, in
-`~/.local/state`, `~/.local/share/pr-fixer-watcher/worktrees` and `~/morning-briefs`.
+`~/.local/state`, `~/.local/share/pr-fixer-watcher/worktrees`, `~/morning-briefs` and `~/eod-reports`.
