@@ -12,6 +12,7 @@ the PR watchers. Each one opens a Claude session in a cmux workspace.
 | `pr-cleanup-watcher` | every 15 min: files workspaces into collapsible sidebar groups by type (📝 Self-review, 👀 Reviews, 🔧 Fixer, 🎫 Tickets; see `share/pr-watchers/workspace-groups`); when a PR is merged or closed, closes its 📝/👀/🔧 workspaces and removes the fixer worktree and `fix/pr-<num>` branch (keeps a worktree with unpushed or uncommitted work, and skips the workspace I'm in) | `bin/pr-cleanup-watcher.sh` |
 | `inbox-server` | always (launchd `KeepAlive`): the inbox on http://localhost:8765, polling GitHub every 2 min. `inbox open` focuses its pinned 📥 Inbox workspace in cmux. Design in `docs/plans/2026-11-27-inbox-design.md` | `bin/inbox-server.py`, `bin/inbox` |
 | `inbox-linear-sync` | every 30 min when I'm at the machine: exports my assigned open Linear issues for the inbox, through a headless Claude session with the Runlayer Linear connector | `bin/inbox-linear-sync.sh` |
+| `brain-tick` | every 20 min when I'm at the machine, skipped when the inbox hasn't changed: Brain, a headless Claude session with no tools, reads the inbox and proposes what to do next, shown in the inbox's 🧠 strip and Proposals lane. It never does the work itself. Tick transcripts are in `~/.local/state/brain/runs`, its standing instructions in `~/.local/state/brain/brain.md`. Design in `docs/plans/2026-12-02-brain-design.md` | `bin/brain-tick.sh` |
 | `automations-sync` | whenever this repo changes | `install.sh --sync` |
 
 ## Install
