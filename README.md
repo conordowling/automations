@@ -11,7 +11,7 @@ the PR watchers. Each one opens a Claude session in a cmux workspace.
 | `pr-fixer-watcher` | every 5 min | `bin/pr-fixer-watcher.sh` |
 | `pr-cleanup-watcher` | every 15 min: files workspaces into collapsible sidebar groups by type (📝 Self-review, 👀 Reviews, 🔧 Fixer, 🎫 Tickets; see `share/pr-watchers/workspace-groups`); when a PR is merged or closed, closes its 📝/👀/🔧 workspaces and removes the fixer worktree and `fix/pr-<num>` branch (keeps a worktree with unpushed or uncommitted work, and skips the workspace I'm in) | `bin/pr-cleanup-watcher.sh` |
 | `inbox-server` | always (launchd `KeepAlive`): the inbox on http://localhost:8765, polling GitHub every 2 min. `inbox open` focuses its pinned 📥 Inbox workspace in cmux. Design in `docs/plans/2026-11-27-inbox-design.md` | `bin/inbox-server.py`, `bin/inbox` |
-| `inbox-linear-sync` | every 30 min when I'm at the machine: exports my assigned open Linear issues for the inbox, through a headless Claude session with the Runlayer Linear connector | `bin/inbox-linear-sync.sh` |
+| `inbox-linear-sync` | every 30 min when I'm at the machine: exports my assigned open Linear issues for the inbox, straight from the Runlayer Linear connector through `bin/runlayer.py` (no Claude session). The inbox also uses it to fetch a ticket's full description when I open its page | `bin/inbox-linear-sync.sh` |
 | `brain-tick` | every 20 min when I'm at the machine, skipped when the inbox hasn't changed: Brain, a headless Claude session with no tools, reads the inbox and proposes what to do next, shown in the inbox's 🧠 strip and Proposals lane. It never does the work itself. Tick transcripts are in `~/.local/state/brain/runs`, its standing instructions in `~/.local/state/brain/brain.md`. Design in `docs/plans/2026-12-02-brain-design.md` | `bin/brain-tick.sh` |
 | `automations-sync` | whenever this repo changes | `install.sh --sync` |
 
@@ -25,6 +25,11 @@ git clone <this repo> ~/repos/automations   # any location works
 Needs `git`, `gh` (logged in), `jq`, `claude` and the cmux app. The Claude
 sessions use the Runlayer Linear, Slack and Google Calendar connectors on my
 claude.ai account. The scripts expect work repos under `~/Klaviyo/Repos`.
+
+The inbox calls the Runlayer Linear connector directly, with no Claude session, through
+`bin/runlayer.py`. Sign in to it once with `runlayer.py login`. That opens the browser, keeps
+the token in the macOS Keychain (`inbox-runlayer`), and refreshes it on its own. If the sign-in
+ever lapses, the inbox header says so; run `runlayer.py login` again.
 
 ## How edits go live
 
