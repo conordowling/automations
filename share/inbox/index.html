@@ -73,6 +73,21 @@ main { padding: 12px 16px 40px; }
 .panel { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; }
 .panel h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
 .desc { white-space: pre-wrap; font-size: 13px; max-height: 320px; overflow: auto; }
+.desc.md { white-space: normal; line-height: 1.45; }
+.md > :first-child { margin-top: 0; } .md > :last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol, .md pre, .md blockquote, .md table { margin: 0 0 8px; }
+.md h4, .md h5, .md h6 { margin: 12px 0 6px; font-size: 13px; } .md h4 { font-size: 14px; }
+.md ul, .md ol { padding-left: 20px; } .md li > ul, .md li > ol { margin: 2px 0; }
+.md li.task { list-style: none; margin-left: -18px; }
+.md code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--bg); border-radius: 4px; padding: 1px 4px; }
+.md pre { background: var(--bg); border-radius: 6px; padding: 8px 10px; overflow-x: auto; }
+.md pre code { padding: 0; background: none; }
+.md blockquote { border-left: 3px solid var(--line); padding-left: 10px; color: var(--muted); }
+.md table { border-collapse: collapse; font-size: 12px; display: block; overflow-x: auto; }
+.md th, .md td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; vertical-align: top; }
+.md hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
+.md a { color: var(--accent); }
+.md details { margin: 0 0 8px; } .md summary { cursor: pointer; color: var(--muted); font-weight: 600; margin-bottom: 6px; }
 .agents { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; }
 .agent { border: 1px solid var(--line); border-radius: 7px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
 .agent b { font-size: 13px; }
@@ -437,14 +452,102 @@ document.addEventListener("keydown", (ev) => {
   else if (currentLane()) closeLane();
 });
 
-// Linear's export embeds mentions as <issue … label="PERS-1" … /> and marks cut-off text for
-// the model; show the label and a plain ellipsis instead.
+// Linear's export embeds mentions as <issue … label="PERS-1" href="…" /> and marks cut-off
+// text for the model; show the mention as a link and drop the marker.
 function cleanDescription(text) {
   return (text || "")
-    .replace(/<(issue|user|project|document)\b[^>]*\blabel="([^"]*)"[^>]*\/?>/g, "$2")
+    .replace(/<(issue|user|project|document)\b[^>]*\blabel="([^"]*)"[^>]*\/?>/g, (tag, kind, label) => {
+      const href = tag.match(/\bhref="(https?:[^"]*)"/);
+      return href ? `[${label}](${href[1]})` : label;
+    })
     .replace(/<[a-z]+\b[^>]*\/>/g, "")
     .replace(/\s*\(truncated, use `get_issue` for full description\)\s*$/, "")
     .trim();
+}
+
+const INLINE = /`([^`]+)`|!?\[([^\]]*)\]\(([^)\s]+)\)|\*\*(.+?)\*\*|__(.+?)__|(?<![\w*])\*(?![\s*])(.+?)(?<![\s*])\*(?![\w*])|(?<![\w_])_(?![\s_])(.+?)(?<![\s_])_(?![\w_])|~~(.+?)~~|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?])/g;
+const safeUrl = (u) => /^(https?:|mailto:)/i.test(u);
+function mdInline(text) {
+  const out = []; let last = 0;
+  for (const m of text.matchAll(INLINE)) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    if (m[1] != null) out.push(el("code", { text: m[1] }));
+    else if (m[3] != null) out.push(safeUrl(m[3]) ? el("a", { href: m[3] }, ...mdInline(m[2] || m[3])) : m[0]);
+    else if (m[4] != null || m[5] != null) out.push(el("strong", {}, ...mdInline(m[4] ?? m[5])));
+    else if (m[6] != null || m[7] != null) out.push(el("em", {}, ...mdInline(m[6] ?? m[7])));
+    else if (m[8] != null) out.push(el("s", {}, ...mdInline(m[8])));
+    else out.push(el("a", { href: m[9], text: m[9] }));
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+function markdown(src) {
+  const root = el("div", { class: "desc md" });
+  const lines = src.replace(/\r/g, "").split("\n");
+  let para = [], lists = [], i = 0, m;
+  const flush = () => { if (para.length) root.append(el("p", {}, ...mdInline(para.join(" ")))); para = []; };
+  const block = (node) => { flush(); lists = []; root.append(node); };
+  const cells = (l) => l.trim().replace(/^\||\|$/g, "").split("|").map(c => c.trim());
+  while (i < lines.length) {
+    const line = lines[i];
+    if (/^\s*```/.test(line)) {
+      const code = [];
+      for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) code.push(lines[i]);
+      block(el("pre", {}, el("code", { text: code.join("\n") }))); i++; continue;
+    }
+    if (!line.trim()) { flush(); lists = []; i++; continue; }
+    if ((m = line.match(/^(#{1,6})\s+(.*)$/))) { block(el(`h${Math.min(m[1].length + 3, 6)}`, {}, ...mdInline(m[2]))); i++; continue; }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { block(el("hr")); i++; continue; }
+    if ((m = line.match(/^(>>>|\+\+\+)\s*(.*)$/))) {  // Linear's collapsible section, closed by a bare >>> or +++
+      const fence = m[1], body = [];
+      for (i++; i < lines.length && lines[i].trim() !== fence; i++) body.push(lines[i]);
+      block(el("details", {}, el("summary", {}, ...mdInline(m[2] || "Details")), ...markdown(body.join("\n")).childNodes)); i++; continue;
+    }
+    if (/^>/.test(line)) {
+      const q = [];
+      for (; i < lines.length && /^>/.test(lines[i]); i++) q.push(lines[i].replace(/^>\s?/, ""));
+      block(el("blockquote", {}, ...markdown(q.join("\n")).childNodes)); continue;
+    }
+    if (/^\s*\|/.test(line) && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1] || "")) {
+      const t = el("table", {}, el("tr", {}, ...cells(line).map(c => el("th", {}, ...mdInline(c)))));
+      for (i += 2; i < lines.length && /^\s*\|/.test(lines[i]); i++) t.append(el("tr", {}, ...cells(lines[i]).map(c => el("td", {}, ...mdInline(c)))));
+      block(t); continue;
+    }
+    if ((m = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/))) {
+      flush();
+      const indent = m[1].replace(/\t/g, "  ").length, tag = /\d/.test(m[2]) ? "ol" : "ul";
+      while (lists.length && lists[lists.length - 1].indent > indent) lists.pop();
+      let top = lists[lists.length - 1];
+      if (top && top.indent === indent && top.node.tagName.toLowerCase() !== tag) { lists.pop(); top = lists[lists.length - 1]; }
+      if (!top || top.indent < indent) {
+        const node = el(tag);
+        (top ? top.node.lastElementChild || top.node : root).append(node);
+        lists.push(top = { indent, node });
+      }
+      const li = el("li"), task = m[3].match(/^\[([ xX])\]\s+(.*)$/);
+      if (task) {
+        li.className = "task";
+        li.append(el("input", task[1] === " " ? { type: "checkbox", disabled: "" } : { type: "checkbox", disabled: "", checked: "" }), " ");
+      }
+      li.append(...mdInline(task ? task[2] : m[3]));
+      top.node.append(li); i++; continue;
+    }
+    if (lists.length && /^\s+\S/.test(line)) { lists[lists.length - 1].node.lastElementChild.append(" ", ...mdInline(line.trim())); i++; continue; }
+    lists = []; para.push(line.trim()); i++;
+  }
+  flush();
+  return root;
+}
+
+// The sync's descriptions are cut to about 500 characters; opening a ticket asks the server
+// to fetch the full one, which shows up on a later poll.
+const fullRequested = {};
+function fetchFullDescription(key) {
+  if (fullRequested[key]) return;
+  fullRequested[key] = Date.now();
+  fetch("/api/full-description", { method: "POST", headers: { "Content-Type": "application/json", "X-Inbox-Token": TOKEN },
+    body: JSON.stringify({ workstream: key }) }).then(() => { etag = null; }).catch(() => {});
 }
 
 const drafts = {};  // custom-prompt text per item, kept across re-renders
@@ -463,8 +566,16 @@ function detail(w, s) {
     el("h1", { text: w.title }), meta));
 
   if (w.linear_description || w.linear_url) {
+    const full = w.linear_full_description != null && w.linear_full_updated_at === w.linear_updated_at;
+    const cut = !full && /truncated, use `get_issue`/.test(w.linear_description || "");
+    const text = cleanDescription(full ? w.linear_full_description : w.linear_description);
     const d = el("div", { class: "panel" }, el("h3", { text: "Description" }));
-    d.append(el("div", { class: "desc", text: cleanDescription(w.linear_description) || "No description." }));
+    d.append(text ? markdown(text) : el("div", { class: "desc", text: "No description." }));
+    if (cut) {
+      fetchFullDescription(w.key);
+      const late = Date.now() - fullRequested[w.key] > 90_000;
+      d.append(el("div", { class: "empty", text: late ? "Couldn't fetch the full description." : "Fetching the full description…" }));
+    }
     if (w.linear_url) d.append(el("div", { class: "pr" }, el("a", { href: w.linear_url, text: "Open the full ticket in Linear ↗" })));
     page.append(d);
   }
@@ -556,8 +667,11 @@ function render(s) {
     main.className = "";
     const focused = document.activeElement && document.activeElement.tagName === "TEXTAREA";
     if (focused) return;  // don't wipe the prompt box mid-typing; the next poll after blur catches up
+    const descY = main.querySelector(".desc")?.scrollTop || 0;
     main.replaceChildren(...alerts, w ? detail(w, s) : el("div", { class: "empty", text: `${item} isn't in the inbox any more.` }));
     window.scrollTo(0, y);
+    const desc = main.querySelector(".desc");
+    if (desc) desc.scrollTop = descY;
     return;
   }
 
