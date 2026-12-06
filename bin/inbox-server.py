@@ -906,8 +906,110 @@ def act_focus_ticket(db, body):
     return "focused"
 
 
+VERIFY_STALE = timedelta(minutes=10)
+
+
+def proposal_arg(db, body, *states):
+    row = db.execute("select * from proposals where id = ?", (body.get("id"),)).fetchone()
+    if not row:
+        raise ValueError("unknown proposal")
+    if states and row["state"] not in states:
+        raise ValueError(f"that proposal is {row['state']}")
+    return row
+
+
+def settle_proposals(db):
+    """Housekeeping on read: snoozes that ran out reopen, and a check whose script died stops
+    blocking the proposal."""
+    t = now()
+    db.execute("update proposals set state = 'open', updated_at = ? where state = 'snoozed' and snoozed_until <= ?",
+               (t, t))
+    stale = (datetime.now(timezone.utc) - VERIFY_STALE).isoformat(timespec="seconds")
+    verify = json.dumps({"verdict": "error", "evidence": "the check didn't finish", "checked_at": t})
+    db.execute("update proposals set state = coalesce(prev_state, 'open'), verify = ?, updated_at = ? "
+               "where state = 'verifying' and updated_at < ?", (verify, t, stale))
+
+
+def act_proposal_reject(db, body):
+    p = proposal_arg(db, body, "open", "snoozed")
+    db.execute("update proposals set state = 'rejected', reason = ?, updated_at = ? where id = ?",
+               ((body.get("reason") or "").strip()[:500] or None, now(), p["id"]))
+    return "rejected"
+
+
+def act_proposal_snooze(db, body):
+    p = proposal_arg(db, body, "open")
+    days = {"day": 1, "week": 7}.get(body.get("until"))
+    if not days:
+        raise ValueError("until must be day or week")
+    until = (datetime.now(timezone.utc) + timedelta(days=days)).isoformat(timespec="seconds")
+    db.execute("update proposals set state = 'snoozed', snoozed_until = ?, updated_at = ? where id = ?",
+               (until, now(), p["id"]))
+    return "snoozed"
+
+
+def dispatch_proposal(pid):
+    """Start the work behind an accepted proposal. On failure the proposal reopens with the
+    error, so I can fix the brief or retry."""
+    db = connect()
+    try:
+        p = db.execute("select * from proposals where id = ?", (pid,)).fetchone()
+        source = f"brain:{pid}"
+        workspace = None
+        if p["kind"] == "start_ticket":
+            ok, detail = launch_agent(p["workstream"], "start", p["repo"], "", p["prompt"] or "", source)
+            if not ok:
+                raise RuntimeError(detail)
+            workspace = detail
+        else:
+            evidence = json.loads(p["evidence"] or "[]")
+            ref = next((e["ref"] for e in evidence if e.get("source") == "github" and e.get("ref")), None)
+            if not ref:
+                raise ValueError("no PR in the evidence to run on")
+            act_start(db, {"ref": ref, "kind": "fixer" if p["kind"] == "fix_pr" else "self-review"})
+            if p["workstream"]:
+                add_event(db, p["workstream"], None, source, f"started {p['title']}")
+        db.execute("update proposals set workspace = ?, error = null where id = ?", (workspace, pid))
+    except Exception as e:
+        log(f"proposal {pid} didn't start: {e}")
+        db.execute("update proposals set state = 'open', error = ?, updated_at = ? where id = ?",
+                   (str(e)[:300], now(), pid))
+    finally:
+        db.close()
+
+
+def act_proposal_accept(db, body):
+    p = proposal_arg(db, body, "open")
+    if p["kind"] == "nudge":
+        raise ValueError("a nudge has nothing to dispatch: open it, do it, then mark it done")
+    prompt = (body["prompt"] if "prompt" in body else p["prompt"] or "").strip()[:4000]
+    t = now()
+    db.execute("update proposals set state = 'accepted', prompt = ?, dispatched_at = ?, error = null, "
+               "updated_at = ? where id = ?", (prompt, t, t, p["id"]))
+    threading.Thread(target=dispatch_proposal, args=(p["id"],), daemon=True).start()
+    return "starting…"
+
+
+def act_proposal_done(db, body):
+    """Mark done. Unless forced, a Haiku session checks it first (bin/brain-verify.sh)."""
+    p = proposal_arg(db, body, "open", "accepted")
+    t = now()
+    if body.get("force"):
+        verify = json.dumps({"verdict": "override", "evidence": "marked done by me", "checked_at": t})
+        db.execute("update proposals set state = 'done', verify = ?, updated_at = ? where id = ?", (verify, t, p["id"]))
+        return "marked done"
+    db.execute("update proposals set state = 'verifying', prev_state = ?, updated_at = ? where id = ?",
+               (p["state"], t, p["id"]))
+    with open(DB.parent / "brain-verify.log", "a") as out:
+        subprocess.Popen([str(BIN / "brain-verify.sh"), str(p["id"])], stdout=out, stderr=subprocess.STDOUT,
+                         start_new_session=True)
+    return "checking it's done…"
+
+
 ACTIONS = {"agent": act_agent, "focus-ticket": act_focus_ticket, "refresh-linear": act_refresh_linear, "full-description": act_full_description, "focus": act_focus, "start": act_start, "read": act_read, "snooze": act_snooze,
            "archive": act_archive}
+ACTIONS.update({"proposal-accept": act_proposal_accept, "proposal-reject": act_proposal_reject,
+                "proposal-snooze": act_proposal_snooze, "proposal-done": act_proposal_done})
 
 
 # --- Brain (docs/plans/2026-12-02-brain-design.md) ---------------------------------------
