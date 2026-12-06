@@ -1191,6 +1191,46 @@ def brain_state(db):
     return {"last": run(last), "good": run(good), "failures": failures, "proposals": proposals}
 
 
+def verify_input(db, pid):
+    p = proposal_arg(db, {"id": pid})
+    ws = p["workstream"]
+    prs = [dict(r) for r in db.execute(
+        "select repo_full, num, title, url, state, is_draft, ci, review_decision, merged_at from prs "
+        "where workstream = ?", (ws,))] if ws else []
+    events = [dict(r) for r in db.execute(
+        "select source, text, created_at from events where workstream = ? and created_at >= ? "
+        "order by id desc limit 30", (ws, p["created_at"]))] if ws else []
+    return {"now": now(), "proposal": {k: p[k] for k in ("key", "kind", "title", "why", "workstream", "state",
+                                                           "created_at", "dispatched_at")},
+            "evidence": json.loads(p["evidence"] or "[]"), "prs": prs, "events_since_proposed": events}
+
+
+def apply_verdict(db, pid, text, error=None):
+    """Record the verifier's verdict. Only `done` leaves the proposal done; anything else puts
+    it back where it was, with the reasoning for the page."""
+    p = db.execute("select * from proposals where id = ?", (pid,)).fetchone()
+    if not p or p["state"] != "verifying":
+        return "not being checked, ignoring"
+    verify = {"checked_at": now()}
+    try:
+        if error:
+            raise ValueError(error)
+        text = text or ""
+        r = json.loads(text[text.find("{"):text.rfind("}") + 1])
+        if not isinstance(r, dict) or r.get("verdict") not in ("done", "not_done", "unsure") \
+                or not isinstance(r.get("evidence"), str):
+            raise ValueError("needs verdict done|not_done|unsure and an evidence string")
+        verify.update(verdict=r["verdict"], evidence=r["evidence"][:600])
+    except ValueError as e:  # JSONDecodeError is a ValueError
+        verify.update(verdict="error", evidence=f"the check failed: {e}"[:300])
+    state = "done" if verify["verdict"] == "done" else (p["prev_state"] or "open")
+    db.execute("update proposals set state = ?, verify = ?, updated_at = ? where id = ?",
+               (state, json.dumps(verify), now(), pid))
+    if state == "done" and p["workstream"]:
+        add_event(db, p["workstream"], None, f"brain:{pid}", f"marked done: {p['title']}")
+    return f"{verify['verdict']}: {verify['evidence']}"
+
+
 def brain_ingest_cli(args):
     """brain-ingest --run <run.json> [--reply <reply.txt>] [--dry-run]: check a tick's reply
     and write it with its run record. With no reply, or a bad one, only the run is recorded,
@@ -1300,6 +1340,17 @@ def main():
         return 0
     if sys.argv[1:2] == ["brain-ingest"]:
         return brain_ingest_cli(sys.argv[2:])
+    if sys.argv[1:2] == ["brain-verify-input"]:
+        print(json.dumps(verify_input(connect(), int(sys.argv[2])), separators=(",", ":")))
+        return 0
+    if sys.argv[1:2] == ["brain-verdict"]:
+        opts = dict(zip(sys.argv[3::2], sys.argv[4::2]))
+        try:
+            reply = Path(opts["--reply"]).read_text() if "--reply" in opts else ""
+        except OSError:
+            reply = ""
+        print(apply_verdict(connect(), int(sys.argv[2]), reply, opts.get("--error")))
+        return 0
     global TOKEN
     TOKEN = token()
     threading.Thread(target=github_loop, daemon=True).start()
