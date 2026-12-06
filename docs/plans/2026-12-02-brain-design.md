@@ -96,16 +96,25 @@ looks like a quiet Slack.
 | `draft_reply` | Agent drafts a Slack or Linear reply, posts only after I approve |
 | `meeting_prep` | Agent writes prep notes for a calendar event |
 | `new_ticket` | Agent drafts a Linear ticket from a Slack ask or a gap; filed only after I approve |
-| `nudge` | No agent: something only I can do. Accept opens the link and marks it done |
+| `nudge` | No agent: something only I can do. Open shows its link; Mark done closes it |
 
-- States: open, accepted, rejected, snoozed, expired, superseded.
-- Card actions: Accept, Edit & accept (edit the prompt first), Reject (with a reason), Snooze.
+- States: open, accepted, verifying, done, rejected, snoozed, expired, superseded.
+- Card actions: Accept, Edit & accept (edit the prompt first), Reject (with a reason), Snooze,
+  Mark done. Nudges have no Accept: they get Open and Mark done.
 - Dedupe: an open proposal with the same `key` is updated in place. A rejected `key` stays
   suppressed until its evidence changes (hash of the evidence refs). Rejection reasons go to
   later ticks.
 - At most 8 open proposals; Brain ranks and drops the rest.
 - Concurrency: `brain.md` sets a soft cap on running agents (default 4). Brain doesn't propose
   new agent work past it, only nudges.
+
+### Mark done
+
+Mark done sets the proposal to `verifying` and runs `bin/brain-verify.sh <id>`: a headless
+Haiku session with read-only tools (gh and git reads, Linear and Slack reads) that returns
+`done`, `not_done` or `unsure` with evidence. Only `done` sticks (state `done`). Otherwise the
+proposal goes back to its previous state with the reasoning on the card, and "It's done anyway"
+overrides. A check that dies leaves the proposal `verifying`; it goes back after 10 minutes.
 
 ## In-flight tracking
 
@@ -114,6 +123,7 @@ looks like a quiet Slack.
   its result back.
 - The next tick sees each dispatched item as running, finished, idle (no event for N hours,
   workspace still open) or gone (workspace closed with no result), and can propose a follow-up.
+- The page shows running or idle only. Gone is computed for the tick's input, not the page.
 
 ## Observability
 
@@ -166,7 +176,7 @@ Each stage is usable on its own and gets its own commit.
    skip-when-unchanged, the `proposals` and `brain_runs` tables, a read-only strip and
    Proposals lane. Kinds: `nudge`, `start_ticket`, `fix_pr`, `self_review`.
 2. Accept and tracking: card actions, Edit & accept, dedupe and rejection memory,
-   `--source brain:<id>` back-links, in-flight states.
+   `--source brain:<id>` back-links, in-flight states, and Mark done with its Haiku check.
 3. Sources: Linear team cycle, then Calendar, then Slack, each with its cursor. Kinds: `task`,
    `draft_reply`, `meeting_prep`, `new_ticket`.
 4. Observability and steering: transcript links, Ask why, Talk to Brain, `kick` triggers.
