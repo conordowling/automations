@@ -75,10 +75,15 @@ WORKSTREAM_EXTRA_COLUMNS = {"linear_state_type": "text", "linear_priority": "tex
                             "linear_project": "text", "workspaces": "text", "linear_updated_at": "text",
                             "linear_full_description": "text", "linear_full_updated_at": "text"}
 
+# Stage 2: states are open, accepted, verifying, done, rejected, snoozed, expired, superseded.
+PROPOSAL_EXTRA_COLUMNS = {"snoozed_until": "text", "prev_state": "text", "workspace": "text",
+                          "dispatched_at": "text", "error": "text", "verify": "text"}
+
 
 def migrate(db):
     db.executescript(SCHEMA)
-    for table, extra in (("prs", PR_EXTRA_COLUMNS), ("workstreams", WORKSTREAM_EXTRA_COLUMNS)):
+    for table, extra in (("prs", PR_EXTRA_COLUMNS), ("workstreams", WORKSTREAM_EXTRA_COLUMNS),
+                         ("proposals", PROPOSAL_EXTRA_COLUMNS)):
         have = {r["name"] for r in db.execute(f"pragma table_info({table})")}
         for col, typ in extra.items():
             if col not in have:
