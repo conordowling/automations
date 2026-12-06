@@ -39,7 +39,9 @@ if [ $rc -eq 124 ]; then err="timed out after 3 min"
 elif [ $rc -ne 0 ]; then err="claude exited $rc: $(tr '\n' ' ' < "$RUNS/$ts-verify-$id.err" | head -c 200)"
 elif [ ! -s "$reply" ]; then err="no result in the transcript"; fi
 
-out=$("$SERVER" brain-verdict "$id" --reply "$reply" ${err:+--error "$err"})
+args=(--reply "$reply")
+[ -n "$err" ] && args+=(--error "$err")
+out=$("$SERVER" brain-verdict "$id" "${args[@]}")
 log "$out"
 exit
 }
