@@ -21,12 +21,11 @@ transcript="$RUNS/$ts-verify-$id.jsonl"
 reply="$RUNS/$ts-verify-$id-reply.txt"
 "$SERVER" brain-verify-input "$id" > "$msg" || { log "no input"; "$SERVER" brain-verdict "$id" --error "couldn't build the check's input"; exit 1; }
 
-cd "$DIR/run" || exit 1
-# Read-only: gh and git reads, Linear and Slack reads. Anything else is denied in -p mode.
-gtimeout 180 claude -p --model claude-haiku-5-5 --max-turns 12 \
+cd "$DIR/run" || { "$SERVER" brain-verdict "$id" --error "couldn't enter the run dir"; exit 1; }
+# Read-only: gh reads, Linear and Slack reads. Anything else is denied in -p mode.
+gtimeout -k 10 180 claude -p --model claude-haiku-5-5 --max-turns 12 \
   --tools "Bash" \
   --allowedTools "Bash(gh pr view:*)" "Bash(gh pr checks:*)" "Bash(gh issue view:*)" \
-    "Bash(git log:*)" "Bash(git show:*)" \
     "mcp__claude_ai_Runlayer_-_Linear__get_issue" "mcp__claude_ai_Runlayer_-_Linear__list_comments" \
     "mcp__claude_ai_Runlayer_-_Slack__slack_search_public_and_private" "mcp__claude_ai_Runlayer_-_Slack__slack_read_thread" \
   --append-system-prompt "$(cat "$SHARE/verify-prompt.md")" \

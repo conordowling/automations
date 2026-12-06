@@ -377,6 +377,8 @@ function miniReview(r) {
 
 const KIND_LABELS = { nudge: "👉 nudge", start_ticket: "🛠 start", fix_pr: "🔧 fix", self_review: "📝 self-review" };
 
+const httpUrl = (u) => /^https?:\/\//i.test(u || "") ? u : null;  // Brain's output, so no javascript: hrefs
+
 // An evidence item as a link labelled with what it is: its URL, else the PR or workstream it
 // names, else plain text.
 function evidenceLink(e, s) {
@@ -386,7 +388,7 @@ function evidenceLink(e, s) {
   const ref = pr ? shortRef(pr) : e.ref || (e.event_id ? `event ${e.event_id}` : e.source);
   const title = (pr ? (pr.title || "").replace(/^\[[^\]]*\]:?\s*/, "") : ws ? ws.title : "") || "";
   const parts = [el("span", { class: "ref", text: ref }), title ? ` ${title}` : ""];
-  const url = e.url || (pr && pr.url);
+  const url = httpUrl(e.url) || (pr && httpUrl(pr.url));
   if (url) return el("a", { href: url, title: title || ref }, ...parts);
   if (ws) return el("button", { class: "linkish", title, onclick: (ev) => { ev.stopPropagation(); openItem(e.ref); } }, ...parts);
   return el("span", {}, ...parts);
@@ -412,7 +414,7 @@ function proposalActions(p, ta) {
     row.append(el("span", { class: "note", text: `${p.flight === "idle" ? "💤 idle" : "⚙️ running"}${last ? `: ${last.text} (${ago(last.created_at)})` : ""}` }));
     if (p.kind === "start_ticket") row.append(button("Focus session", "", (b) => act("focus-ticket", { workstream: p.workstream, kind: "start" }, b)));
   } else {
-    const url = p.evidence.map(e => e.url).find(Boolean);
+    const url = p.evidence.map(e => httpUrl(e.url)).find(Boolean);
     if (p.kind === "nudge") {
       if (url) row.append(button("Open", url, () => window.open(url, "_blank", "noopener")));
     } else {
@@ -444,13 +446,14 @@ function proposalCard(p, s) {
   if (p.evidence.length) c.append(el("div", { class: "evidence" }, "Evidence:", ...p.evidence.map(e => evidenceLink(e, s))));
   const draftKey = `proposal:${p.id}`;  // ticket drafts are keyed by workstream, which never starts with this
   let ta = null;
-  if (p.prompt) {
+  if (p.prompt && p.state === "open") {
     ta = el("textarea", { class: "brief" });
     ta.value = drafts[draftKey] ?? p.prompt;
     ta.addEventListener("input", () => { drafts[draftKey] = ta.value; });
-    const open = p.state === "open" && drafts[draftKey] !== undefined;  // el() would set open="false" as present
-    c.append(el("details", open ? { open: "" } : {},
-      el("summary", { text: p.state === "open" ? "Brief for the agent (editable)" : "Brief for the agent" }), ta));
+    // Open by default: the brief becomes the agent's instructions, so read it before accepting.
+    c.append(el("details", { open: "" }, el("summary", { text: "Brief for the agent (editable)" }), ta));
+  } else if (p.prompt) {
+    c.append(el("details", {}, el("summary", { text: "Brief for the agent" }), el("pre", { class: "brief", text: p.prompt })));
   }
   if (p.error) c.append(el("div", { class: "note err", text: `Didn't start: ${p.error}` }));
   if (p.verify && p.verify.verdict !== "done" && p.verify.verdict !== "override") c.append(el("div", { class: "note err",
@@ -731,7 +734,7 @@ function render(s) {
 
   if (label) {
     // One lane, full width, full cards.
-    if (document.activeElement && document.activeElement.closest(".proposal textarea, .proposal input")) return;  // mid-typing; the next poll after blur catches up
+    if (document.activeElement && document.activeElement.closest(".proposal textarea, .proposal input")) return;  // mid-typing; the 60s poll catches up after blur
     const y = window.scrollY;
     main.className = "lane-view";
     const list = items(lane);
