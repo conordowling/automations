@@ -929,12 +929,24 @@ def proposal_arg(db, body, *states):
     return row
 
 
+def move(db, pid, frm, **cols):
+    """Update a proposal only if it's still in one of the `frm` states; returns whether it was."""
+    sets = ", ".join(f"{c} = ?" for c in cols)
+    marks = ",".join("?" * len(frm))
+    return db.execute(f"update proposals set {sets} where id = ? and state in ({marks})",
+                      (*cols.values(), pid, *frm)).rowcount > 0
+
+
+CHANGED = "that proposal changed, refresh the page"
+
+
 def settle_proposals(db):
     """Housekeeping on read: snoozes that ran out reopen, and a check whose script died stops
     blocking the proposal."""
     t = now()
-    db.execute("update proposals set state = 'open', updated_at = ? where state = 'snoozed' and snoozed_until <= ?",
-               (t, t))
+    fresh = (datetime.now(timezone.utc) + timedelta(hours=48)).isoformat(timespec="seconds")
+    db.execute("update proposals set state = 'open', expires_at = ?, updated_at = ? "
+               "where state = 'snoozed' and snoozed_until <= ?", (fresh, t, t))
     stale = (datetime.now(timezone.utc) - VERIFY_STALE).isoformat(timespec="seconds")
     verify = json.dumps({"verdict": "error", "evidence": "the check didn't finish", "checked_at": t})
     db.execute("update proposals set state = coalesce(prev_state, 'open'), verify = ?, updated_at = ? "
@@ -943,8 +955,9 @@ def settle_proposals(db):
 
 def act_proposal_reject(db, body):
     p = proposal_arg(db, body, "open", "snoozed")
-    db.execute("update proposals set state = 'rejected', reason = ?, updated_at = ? where id = ?",
-               ((body.get("reason") or "").strip()[:500] or None, now(), p["id"]))
+    if not move(db, p["id"], ("open", "snoozed"), state="rejected",
+                reason=(body.get("reason") or "").strip()[:500] or None, updated_at=now()):
+        raise ValueError(CHANGED)
     return "rejected"
 
 
@@ -954,8 +967,8 @@ def act_proposal_snooze(db, body):
     if not days:
         raise ValueError("until must be day or week")
     until = (datetime.now(timezone.utc) + timedelta(days=days)).isoformat(timespec="seconds")
-    db.execute("update proposals set state = 'snoozed', snoozed_until = ?, updated_at = ? where id = ?",
-               (until, now(), p["id"]))
+    if not move(db, p["id"], ("open",), state="snoozed", snoozed_until=until, updated_at=now()):
+        raise ValueError(CHANGED)
     return "snoozed"
 
 
@@ -980,11 +993,10 @@ def dispatch_proposal(pid):
             act_start(db, {"ref": ref, "kind": "fixer" if p["kind"] == "fix_pr" else "self-review"})
             if p["workstream"]:
                 add_event(db, p["workstream"], None, source, f"started {p['title']}")
-        db.execute("update proposals set workspace = ?, error = null where id = ?", (workspace, pid))
+        move(db, pid, ("accepted", "verifying"), workspace=workspace, error=None)
     except Exception as e:
         log(f"proposal {pid} didn't start: {e}")
-        db.execute("update proposals set state = 'open', error = ?, updated_at = ? where id = ?",
-                   (str(e)[:300], now(), pid))
+        move(db, pid, ("accepted",), state="open", error=str(e)[:300], updated_at=now())
     finally:
         db.close()
 
@@ -993,10 +1005,17 @@ def act_proposal_accept(db, body):
     p = proposal_arg(db, body, "open")
     if p["kind"] == "nudge":
         raise ValueError("a nudge has nothing to dispatch: open it, do it, then mark it done")
-    prompt = (body["prompt"] if "prompt" in body else p["prompt"] or "").strip()[:4000]
+    if p["kind"] == "start_ticket" and (p["workstream"] or "").startswith("pr:"):
+        raise ValueError("this needs a Linear ticket")
+    prompt = body.get("prompt")
+    if prompt is None:
+        prompt = p["prompt"] or ""
+    elif not isinstance(prompt, str):
+        raise ValueError("prompt must be text")
     t = now()
-    db.execute("update proposals set state = 'accepted', prompt = ?, dispatched_at = ?, error = null, "
-               "updated_at = ? where id = ?", (prompt, t, t, p["id"]))
+    if not move(db, p["id"], ("open",), state="accepted", prompt=prompt.strip()[:4000], dispatched_at=t,
+                error=None, updated_at=t):
+        raise ValueError(CHANGED)
     threading.Thread(target=dispatch_proposal, args=(p["id"],), daemon=True).start()
     return "starting…"
 
@@ -1007,13 +1026,18 @@ def act_proposal_done(db, body):
     t = now()
     if body.get("force"):
         verify = json.dumps({"verdict": "override", "evidence": "marked done by me", "checked_at": t})
-        db.execute("update proposals set state = 'done', verify = ?, updated_at = ? where id = ?", (verify, t, p["id"]))
+        if not move(db, p["id"], ("open", "accepted"), state="done", verify=verify, updated_at=t):
+            raise ValueError(CHANGED)
         return "marked done"
-    db.execute("update proposals set state = 'verifying', prev_state = ?, updated_at = ? where id = ?",
-               (p["state"], t, p["id"]))
-    with open(DB.parent / "brain-verify.log", "a") as out:
-        subprocess.Popen([str(BIN / "brain-verify.sh"), str(p["id"])], stdout=out, stderr=subprocess.STDOUT,
-                         start_new_session=True)
+    if not move(db, p["id"], ("open", "accepted"), state="verifying", prev_state=p["state"], updated_at=t):
+        raise ValueError(CHANGED)
+    try:
+        with open(DB.parent / "brain-verify.log", "a") as out:
+            subprocess.Popen([str(BIN / "brain-verify.sh"), str(p["id"])], stdout=out, stderr=subprocess.STDOUT,
+                             start_new_session=True)
+    except OSError as e:
+        move(db, p["id"], ("verifying",), state=p["state"], updated_at=now())
+        raise ValueError(f"couldn't start the check: {e}")
     return "checking it's done…"
 
 
@@ -1224,8 +1248,8 @@ def apply_verdict(db, pid, text, error=None):
     except ValueError as e:  # JSONDecodeError is a ValueError
         verify.update(verdict="error", evidence=f"the check failed: {e}"[:300])
     state = "done" if verify["verdict"] == "done" else (p["prev_state"] or "open")
-    db.execute("update proposals set state = ?, verify = ?, updated_at = ? where id = ?",
-               (state, json.dumps(verify), now(), pid))
+    if not move(db, pid, ("verifying",), state=state, verify=json.dumps(verify), updated_at=now()):
+        return "not being checked, ignoring"
     if state == "done" and p["workstream"]:
         add_event(db, p["workstream"], None, f"brain:{pid}", f"marked done: {p['title']}")
     return f"{verify['verdict']}: {verify['evidence']}"
