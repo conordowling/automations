@@ -873,7 +873,7 @@ def launch_agent(key, kind, repo, instruction, brief="", source=None):
     except Exception as e:
         if db.in_transaction:
             db.execute("rollback")
-        add_event(db, key, None, source or AGENT_KINDS[kind][1], f"{AGENT_KINDS[kind][1]} didn't start: {e}"[:300])
+        add_event(db, key, None, source or "inbox", f"{AGENT_KINDS[kind][1]} didn't start: {e}"[:300])
         log(f"agent {kind} for {key} failed: {e}")
         return False, str(e)
     finally:
