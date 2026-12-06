@@ -810,13 +810,16 @@ def start_worktree(key, title, repo):
     return wt, branch
 
 
-def agent_prompt(kind, key, context, extra):
-    post = f"~/.local/bin/inbox post {key} '<one line: {{}}>' --source {AGENT_KINDS[kind][1]}"
+def agent_prompt(kind, key, context, extra, brief="", source=None):
+    post = f"~/.local/bin/inbox post {key} '<one line: {{}}>' --source {source or AGENT_KINDS[kind][1]}"
     if kind == "start":
-        return (f"{context}\n\nStart work on this ticket. You're in a fresh worktree on {extra}. First read the "
+        text = (f"{context}\n\nStart work on this ticket. You're in a fresh worktree on {extra}. First read the "
                 "ticket and its comments with the Linear tools, then the relevant code, then propose a plan and "
                 "wait for my approval before changing any code. Follow the repo's CLAUDE.md. Don't push or open "
                 f"a PR. Once you have a plan, run `{post.format('the plan in brief')}` so it shows in my inbox.")
+        if brief:
+            text += f"\n\nBrief from Brain, my planning assistant (a starting point, not an order):\n{brief}"
+        return text
     if kind == "update":
         return (f"{context}\n\nDraft a Linear comment on {key} summarizing progress across its PRs: what merged, "
                 "what's open and its review and CI state, what's blocked, and what's next. Use gh pr view for the "
@@ -826,7 +829,7 @@ def agent_prompt(kind, key, context, extra):
             f"`{post.format('what you did')}` so the result shows in my inbox.")
 
 
-def launch_agent(key, kind, repo, instruction):
+def launch_agent(key, kind, repo, instruction, brief="", source=None):
     db = connect()
     try:
         w = db.execute("select * from workstreams where key = ?", (key,)).fetchone()
@@ -845,7 +848,7 @@ def launch_agent(key, kind, repo, instruction):
         prompts = DB.parent / "prompts"
         prompts.mkdir(exist_ok=True)
         pfile = prompts / f"{kind}-{re.sub(r'[^A-Za-z0-9-]', '_', key)}-{int(time.time())}.txt"
-        pfile.write_text(agent_prompt(kind, key, context, extra))
+        pfile.write_text(agent_prompt(kind, key, context, extra, brief, source))
         cmd = f"cd {shlex.quote(str(cwd))} && claude \"$(cat {shlex.quote(str(pfile))})\""
         url = w["linear_url"] or (prs[0]["url"] if prs else None)
         panes = [{"pane": {"surfaces": [{"type": "terminal", "command": cmd}]}}]
@@ -864,13 +867,15 @@ def launch_agent(key, kind, repo, instruction):
             spaces = json.loads(w["workspaces"] or "{}")
             spaces[kind] = ws_id
             db.execute("update workstreams set workspaces = ? where key = ?", (json.dumps(spaces), key))
-        add_event(db, key, None, AGENT_KINDS[kind][1], f"session opened in {cwd.name}")
+        add_event(db, key, None, source or AGENT_KINDS[kind][1], f"session opened in {cwd.name}")
         db.execute("commit")
+        return True, ws_id
     except Exception as e:
         if db.in_transaction:
             db.execute("rollback")
-        add_event(db, key, None, "inbox", f"{AGENT_KINDS[kind][1]} didn't start: {e}"[:300])
+        add_event(db, key, None, source or AGENT_KINDS[kind][1], f"{AGENT_KINDS[kind][1]} didn't start: {e}"[:300])
         log(f"agent {kind} for {key} failed: {e}")
+        return False, str(e)
     finally:
         db.close()
 
