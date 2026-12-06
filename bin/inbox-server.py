@@ -621,6 +621,17 @@ def ws_uuid(ref):
     return ref
 
 
+def live_workspaces():
+    """UUIDs of the open cmux workspaces, or None if cmux can't be asked."""
+    try:
+        out = cmux("workspace", "list", "--id-format", "both")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode:
+        return None
+    return {f[1] for f in (l.lstrip("* ").split() for l in out.stdout.splitlines()) if len(f) > 1}
+
+
 def ws_group(name):
     """Ref of the sidebar group for a workspace name's type, created on first use; None if
     the name has no group (share/pr-watchers/workspace-groups, as bin/pr-*-watcher.sh)."""
@@ -1018,6 +1029,7 @@ BRAIN_KINDS = {"nudge", "start_ticket", "fix_pr", "self_review"}  # more arrive 
 BRAIN_MAX_OPEN = 8
 BRAIN_EVENTS_SINCE = timedelta(hours=24)
 BRAIN_DECIDED_DAYS = 14
+BRAIN_IDLE = timedelta(hours=4)
 
 
 def brain_input(db):
@@ -1033,14 +1045,20 @@ def brain_input(db):
     cutoff = (datetime.now(timezone.utc) - timedelta(days=BRAIN_DECIDED_DAYS)).isoformat()
     proposals = [dict(p) for p in db.execute(
         "select key, kind, title, why, workstream, repo, state, reason, updated_at from proposals "
-        "where state = 'open' or (state in ('rejected', 'accepted') and updated_at > ?) order by id", (cutoff,))]
+        "where state in ('open','verifying') or (state in ('rejected','accepted','done') and updated_at > ?) "
+        "order by id", (cutoff,))]
     decisions = [(p["key"], p["state"], p["reason"]) for p in proposals if p["state"] != "open"]
-    world = json.dumps([s["workstreams"], s["reviews"], s["inbox_events"], decisions], sort_keys=True)
+    live = live_workspaces()
+    in_flight = [{"key": p["key"], "title": p["title"], "status": p["flight"],
+                  "last_update": p["last_event"] and p["last_event"]["text"],
+                  "gone": bool(p["workspace"] and live is not None and p["workspace"] not in live)}
+                 for p in brain_state(db)["proposals"] if p["state"] == "accepted"]
+    world = json.dumps([s["workstreams"], s["reviews"], s["inbox_events"], decisions, in_flight], sort_keys=True)
     last = db.execute("select max(started_at) from brain_runs where status = 'ok'").fetchone()[0]
     return {"now": now(), "weekday": datetime.now().strftime("%A"), "last_tick": last,
             "hash": hashlib.sha1(world.encode()).hexdigest()[:16],
             "workstreams": s["workstreams"], "reviews": s["reviews"], "repos": s["repos"],
-            "inbox_alerts": s["inbox_events"], "proposals": proposals}
+            "inbox_alerts": s["inbox_events"], "proposals": proposals, "in_flight": in_flight}
 
 
 def evidence_hash(evidence):
@@ -1085,12 +1103,24 @@ def check_reply(reply, db):
     return reply
 
 
+def suppressed(db, key, evidence_hash):
+    """Brain shouldn't re-raise a key I'm still deciding on or already dealt with: one that's
+    snoozed or in flight, or one I rejected or finished, until its evidence changes."""
+    if db.execute("select 1 from proposals where key = ? and state in ('snoozed','accepted','verifying')",
+                  (key,)).fetchone():
+        return True
+    last = db.execute("select state, evidence_hash from proposals where key = ? and state in ('rejected','done') "
+                      "order by id desc limit 1", (key,)).fetchone()
+    return bool(last and last["evidence_hash"] == evidence_hash)
+
+
 def brain_ingest(db, run, reply):
     """Write one tick: its run row and its proposals. The reply is the full set Brain stands
     behind now, so open proposals it left out are superseded. A rejected key stays rejected
     until its evidence changes."""
     t = now()
     db.execute("begin")
+    settle_proposals(db)
     run_id = db.execute(
         "insert into brain_runs (started_at, finished_at, status, error, summary, considered, session_id, "
         "transcript, input_hash, proposals) values (?,?,?,?,?,?,?,?,?,?)",
@@ -1101,9 +1131,7 @@ def brain_ingest(db, run, reply):
         kept = set()
         for p in reply["proposals"]:
             h = evidence_hash(p["evidence"])
-            rejected = db.execute("select evidence_hash from proposals where key = ? and state = 'rejected' "
-                                  "order by id desc limit 1", (p["key"],)).fetchone()
-            if rejected and rejected["evidence_hash"] == h:
+            if suppressed(db, p["key"], h):
                 continue
             hours = p.get("expires_in_hours")
             hours = min(hours, 168) if isinstance(hours, (int, float)) and hours > 0 else 48
@@ -1133,6 +1161,7 @@ def brain_ingest(db, run, reply):
 def brain_state(db):
     """For the page: the latest tick, the last good one, failures since it, and the open
     proposals, most urgent first."""
+    settle_proposals(db)
     run = lambda r: {**dict(r), "considered": json.loads(r["considered"] or "[]")} if r else None
     last = db.execute("select * from brain_runs where skipped = 0 order by id desc limit 1").fetchone()
     good = db.execute("select * from brain_runs where status = 'ok' order by id desc limit 1").fetchone()
@@ -1142,10 +1171,22 @@ def brain_state(db):
             break
         failures += 1
     proposals = []
-    for p in db.execute("select * from proposals where state = 'open' order by "
+    for p in db.execute("select * from proposals where state in ('open','accepted','verifying') order by "
+                        "case state when 'open' then 0 else 1 end, "
                         "case priority when 'high' then 0 when 'medium' then 1 else 2 end, id"):
         p = dict(p)
         p["evidence"] = json.loads(p["evidence"] or "[]")
+        p["verify"] = json.loads(p["verify"] or "null")
+        if p["state"] == "accepted":
+            ev = db.execute("select text, created_at from events where source = ? order by id desc limit 1",
+                              (f"brain:{p['id']}",)).fetchone()
+            p["last_event"] = dict(ev) if ev else None
+            since = (ev["created_at"] if ev else p["dispatched_at"]) or p["updated_at"]
+            try:
+                idle = datetime.now(timezone.utc) - datetime.fromisoformat(since)
+                p["flight"] = "idle" if idle > BRAIN_IDLE else "running"
+            except (TypeError, ValueError):
+                p["flight"] = "running"
         proposals.append(p)
     return {"last": run(last), "good": run(good), "failures": failures, "proposals": proposals}
 
