@@ -165,6 +165,11 @@ details.fold > summary { cursor: pointer; font-size: 11px; text-transform: upper
 .proposal details summary { cursor: pointer; color: var(--muted); }
 .proposal pre { white-space: pre-wrap; font: inherit; margin: 4px 0 0; padding: 6px 8px; background: var(--bg);
   border-radius: 5px; }
+.proposal textarea { width: 100%; min-height: 90px; margin-top: 4px; font: inherit; }
+.proposal .actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.proposal .actions input[type=text] { flex: 1; min-width: 140px; }
+.proposal .note { margin-top: 6px; font-size: 12px; color: var(--muted); }
+.proposal .note.err { color: var(--red); }
 .prio-high { color: var(--red); } .prio-medium { color: var(--amber); } .prio-low { color: var(--muted); }
 </style>
 </head>
@@ -368,7 +373,7 @@ function miniReview(r) {
   return c;
 }
 
-// --- Brain (docs/plans/2026-12-02-brain-design.md): read-only until stage 2 adds Accept ---
+// --- Brain (docs/plans/2026-12-02-brain-design.md): ---
 
 const KIND_LABELS = { nudge: "👉 nudge", start_ticket: "🛠 start", fix_pr: "🔧 fix", self_review: "📝 self-review" };
 
@@ -390,11 +395,44 @@ function evidenceLink(e, s) {
 function miniProposal(p) {
   const c = el("div", { class: "mini", title: p.why },
     el("div", { class: "row1" }, el("span", { class: "chip", text: KIND_LABELS[p.kind] || p.kind }),
+      p.state !== "open" ? el("span", { class: "chip", text: p.state }) : null,
       el("span", { class: "key ws", text: (p.workstream || "").replace(/^pr:/, "") })),
     el("div", { class: "t", text: p.title }),
     el("span", { class: "sig" }, el("span", { class: `prio-${p.priority}`, text: p.priority || "" }), ago(p.created_at)));
   c.addEventListener("click", () => openLane("proposals", `proposal:${p.id}`));
   return c;
+}
+
+function proposalActions(p, ta) {
+  const id = { id: p.id };
+  const row = el("div", { class: "actions" });
+  if (p.state === "verifying") { row.append(el("span", { class: "note", text: "Checking it's done…" })); return row; }
+  if (p.state === "accepted") {
+    const last = p.last_event;
+    row.append(el("span", { class: "note", text: `${p.flight === "idle" ? "💤 idle" : "⚙️ running"}${last ? `: ${last.text} (${ago(last.created_at)})` : ""}` }));
+    if (p.kind === "start_ticket") row.append(button("Focus session", "", (b) => act("focus-ticket", { workstream: p.workstream, kind: "start" }, b)));
+  } else {
+    const url = p.evidence.map(e => e.url).find(Boolean);
+    if (p.kind === "nudge") {
+      if (url) row.append(button("Open", url, () => window.open(url, "_blank", "noopener")));
+    } else {
+      row.append(button("Accept", "Start this work", (b) => act("proposal-accept", { ...id, prompt: ta ? ta.value : undefined }, b)));
+    }
+  }
+  const verify = p.verify && p.verify.verdict !== "done" && p.verify.verdict !== "override";
+  row.append(button(verify ? "It's done anyway" : "Mark done", verify ? "Skip the check" : "Checked before it sticks",
+    (b) => act("proposal-done", { ...id, force: !!verify }, b)));
+  if (p.state === "open") {
+    const whyKey = `proposal-why:${p.id}`;
+    const why = el("input", { type: "text", placeholder: "Why not? Brain reads this" });
+    why.value = drafts[whyKey] ?? "";
+    why.addEventListener("input", () => { drafts[whyKey] = why.value; });
+    why.addEventListener("click", (ev) => ev.stopPropagation());
+    const until = el("select", {}, el("option", { value: "day", text: "Tomorrow" }), el("option", { value: "week", text: "Next week" }));
+    row.append(why, button("Reject", "", (b) => act("proposal-reject", { ...id, reason: why.value }, b)),
+      until, button("Snooze", "", (b) => act("proposal-snooze", { ...id, until: until.value }, b)));
+  }
+  return row;
 }
 
 function proposalCard(p, s) {
@@ -404,10 +442,23 @@ function proposalCard(p, s) {
       el("span", { class: `status prio-${p.priority}`, text: p.priority || "" })),
     el("div", { class: "why", text: p.why }));
   if (p.evidence.length) c.append(el("div", { class: "evidence" }, "Evidence:", ...p.evidence.map(e => evidenceLink(e, s))));
-  if (p.prompt) c.append(el("details", {}, el("summary", { text: "Brief for the agent" }), el("pre", { text: p.prompt })));
+  const draftKey = `proposal:${p.id}`;  // ticket drafts are keyed by workstream, which never starts with this
+  let ta = null;
+  if (p.prompt) {
+    ta = el("textarea", { class: "brief" });
+    ta.value = drafts[draftKey] ?? p.prompt;
+    ta.addEventListener("input", () => { drafts[draftKey] = ta.value; });
+    const open = p.state === "open" && drafts[draftKey] !== undefined;  // el() would set open="false" as present
+    c.append(el("details", open ? { open: "" } : {},
+      el("summary", { text: p.state === "open" ? "Brief for the agent (editable)" : "Brief for the agent" }), ta));
+  }
+  if (p.error) c.append(el("div", { class: "note err", text: `Didn't start: ${p.error}` }));
+  if (p.verify && p.verify.verdict !== "done" && p.verify.verdict !== "override") c.append(el("div", { class: "note err",
+    text: `Checked ${ago(p.verify.checked_at)}: ${p.verify.verdict.replace("_", " ")}. ${p.verify.evidence}` }));
   c.append(el("div", { class: "evidence meta" },
     p.workstream && !p.evidence.some(e => e.ref === p.workstream || `pr:${e.ref}` === p.workstream) ? evidenceLink({ ref: p.workstream }, s) : null, p.repo ? el("span", { text: p.repo }) : null,
     el("span", { text: `proposed ${ago(p.created_at)}${p.updated_at !== p.created_at ? `, still standing ${ago(p.updated_at)}` : ""}` })));
+  c.append(proposalActions(p, ta));
   return c;
 }
 
@@ -424,7 +475,7 @@ function renderBrain(b) {
   const sum = el("div", { class: "sum" }, b.good ? b.good.summary : "");
   if (brainOpen && b.good && b.good.considered.length)
     sum.append(el("ul", { class: "considered" }, ...b.good.considered.map(c => el("li", {}, el("b", { text: c.item }), c.reason || ""))));
-  const n = b.proposals.length;
+  const n = b.proposals.filter(p => p.state === "open").length;
   const count = el("button", { class: "linkish n", text: `${n} proposal${n === 1 ? "" : "s"} ⤢`,
     onclick: (ev) => { ev.stopPropagation(); openLane("proposals"); } });
   strip.replaceChildren(when, sum, count);
@@ -628,6 +679,9 @@ function detail(w, s) {
   return page;
 }
 
+// Proposals the lane still shows after Accept don't need me, so only open ones count.
+const laneCount = (id, list) => id === "proposals" ? list.filter(p => p.state === "open").length : list.length;
+
 function setCount(id, n, label, hot) {
   const e = document.getElementById(id);
   e.replaceChildren(el("b", { text: String(n) }), ` ${label}`);
@@ -677,12 +731,13 @@ function render(s) {
 
   if (label) {
     // One lane, full width, full cards.
+    if (document.activeElement && document.activeElement.closest(".proposal textarea, .proposal input")) return;  // mid-typing; the next poll after blur catches up
     const y = window.scrollY;
     main.className = "lane-view";
     const list = items(lane);
     main.replaceChildren(...alerts, el("div", { class: "lanebar" },
       button("← Board", "Back to the board (Esc)", closeLane),
-      el("h2", { text: `${label} · ${list.length}`, title: "Back to the board", onclick: closeLane })));
+      el("h2", { text: `${label} · ${laneCount(lane, list)}`, title: "Back to the board", onclick: closeLane })));
     if (!list.length) main.append(el("div", { class: "empty", text: "Nothing here." }));
     for (const it of list) main.append(fullCard(lane, it));
     if (pendingCard) {
@@ -700,18 +755,18 @@ function render(s) {
   const board = el("div", { class: "board" });
   for (const [id, name] of LANES) {
     if (DIVIDER_BEFORE.has(id)) board.append(el("div", { class: "divider" }));
-    const list = items(id);
-    const head = el("button", { class: `lane-head${HOT.has(id) && list.length ? " hot" : ""}`, title: `Open ${name}`,
-      onclick: () => openLane(id) }, `${name} `, el("b", { text: String(list.length) }), el("span", { class: "open", text: "⤢" }));
+    const list = items(id), n = laneCount(id, list);
+    const head = el("button", { class: `lane-head${HOT.has(id) && n ? " hot" : ""}`, title: `Open ${name}`,
+      onclick: () => openLane(id) }, `${name} `, el("b", { text: String(n) }), el("span", { class: "open", text: "⤢" }));
     const body = el("div", { class: "lane-body", "data-lane": id });
-    if (!list.length) body.append(el("div", { class: "lane-empty",
+    if (!n) body.append(el("div", { class: "lane-empty",
       text: id === "needs_you" ? "Nothing needs you." : id === "proposals" ? "Nothing to propose." : "Empty" }));
     for (const it of list) body.append(miniFor(id, it));
     board.append(el("section", { class: "lane" }, head, body));
   }
   const extras = el("div", { class: "more-lanes" });
   for (const [id, name] of EXTRA_LANES) if (items(id).length)
-    extras.append(el("button", { class: "linkish", text: `${name} · ${items(id).length}`, onclick: () => openLane(id) }));
+    extras.append(el("button", { class: "linkish", text: `${name} · ${laneCount(id, items(id))}`, onclick: () => openLane(id) }));
   main.replaceChildren(...alerts, board, extras);
   for (const b of main.querySelectorAll(".lane-body")) b.scrollTop = scrolls[b.dataset.lane] || 0;
 }
