@@ -165,9 +165,11 @@ details.fold > summary { cursor: pointer; font-size: 11px; text-transform: upper
 .proposal details summary { cursor: pointer; color: var(--muted); }
 .proposal pre { white-space: pre-wrap; font: inherit; margin: 4px 0 0; padding: 6px 8px; background: var(--bg);
   border-radius: 5px; }
-.proposal textarea { width: 100%; min-height: 90px; margin-top: 4px; font: inherit; }
+.proposal textarea, .proposal .actions input[type=text], .proposal .actions select { font: inherit; font-size: 12px;
+  border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; background: var(--bg); color: var(--text); }
+.proposal textarea { display: block; width: 100%; max-width: 72ch; min-height: 90px; margin-top: 4px; resize: vertical; }
 .proposal .actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
-.proposal .actions input[type=text] { flex: 1; min-width: 140px; }
+.proposal .actions input[type=text] { flex: 0 1 280px; min-width: 140px; }
 .proposal .note { margin-top: 6px; font-size: 12px; color: var(--muted); }
 .proposal .note.err { color: var(--red); }
 .prio-high { color: var(--red); } .prio-medium { color: var(--amber); } .prio-low { color: var(--muted); }
