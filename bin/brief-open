@@ -1,0 +1,37 @@
+#!/bin/bash
+# Opens an HTML brief as a browser tab on the right half of the pinned 📥 Inbox workspace, so
+# the left half stays the inbox. Reuses the workspace's existing non-inbox pane (where the PR
+# pages open) and splits a new one to the right when there isn't one. Falls back to the
+# caller's own workspace when the Inbox workspace isn't open, and to `open` outside cmux.
+# Usage: brief-open <file.html>
+set -u
+export CMUX_QUIET=1
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+CM=/Applications/cmux.app/Contents/Resources/bin/cmux
+file=${1:?usage: brief-open <file.html>}
+url="file://$file"
+
+[ -n "${CMUX_SOCKET_PATH:-}" ] || export CMUX_SOCKET_PATH
+CMUX_SOCKET_PATH=${CMUX_SOCKET_PATH:-$(cat "$HOME/Library/Application Support/cmux/last-socket-path" 2>/dev/null)}
+export CMUX_SOCKET_PASSWORD="${CMUX_SOCKET_PASSWORD:-$(security find-generic-password -s cmux-socket -w 2>/dev/null)}"
+
+if ! "$CM" ping >/dev/null 2>&1; then exec open "$file"; fi
+
+ws=$("$CM" workspace list 2>/dev/null | awk '{id=$1; if ($1=="*") id=$2; line=$0; sub(/^[* ] *[^ ]+ +/,"",line); sub(/ +\[selected\]$/,"",line); if (line=="📥 Inbox") {print id; exit}}')
+if [ -z "$ws" ]; then
+  ws=${CMUX_WORKSPACE_ID:-}
+  [ -n "$ws" ] || exec open "$file"
+  exec "$CM" new-surface --type browser --workspace "$ws" --url "$url" --focus true
+fi
+
+# The first pane that doesn't hold the inbox page itself.
+pane=$("$CM" tree --workspace "$ws" --json 2>/dev/null | jq -r '
+  [.. | objects | select(has("panes")) | .panes[]
+   | select(all(.surfaces[]; ((.url // "") | startswith("http://localhost:8765")) | not))]
+  | .[0].ref // empty')
+
+if [ -n "$pane" ]; then
+  exec "$CM" new-surface --type browser --pane "$pane" --workspace "$ws" --url "$url" --focus true
+else
+  exec "$CM" new-pane --type browser --direction right --workspace "$ws" --url "$url" --focus true
+fi

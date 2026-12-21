@@ -20,7 +20,10 @@ GRANOLA_HOW="via the Runlayer Granola read tools: search_meetings with attended_
 
 # Show an HTML report as a browser tab next to this terminal, focused; plain 'open' outside cmux.
 open_cmd() {
-  if [ -n "${CMUX_WORKSPACE_ID:-}" ]; then
+  # The morning brief opens on the right half of the pinned 📥 Inbox workspace (see bin/brief-open).
+  if [ "${2:-}" = inbox ]; then
+    echo "$HOME/.local/bin/brief-open $1"
+  elif [ -n "${CMUX_WORKSPACE_ID:-}" ]; then
     echo "/Applications/cmux.app/Contents/Resources/bin/cmux new-surface --type browser --workspace $CMUX_WORKSPACE_ID --url file://$1 --focus true"
   else
     echo "open $1"
@@ -34,7 +37,7 @@ if [ "$kind" = morning ]; then
   OUT="$HOME/morning-briefs/$(date +%F).html"
   TEMPLATE="$HOME/.local/share/daily-rhythm/morning-template.html"
   mkdir -p "$HOME/morning-briefs"
-  OPEN_CMD=$(open_cmd "$OUT")
+  OPEN_CMD=$(open_cmd "$OUT" inbox)
   # Slack lookback: since 09:00 on the previous working day (Friday on Mondays).
   [ "$(date +%u)" = 1 ] && back=3 || back=1
   SINCE=$(date -j -v-${back}d -f '%F %T' "$(date +%F) 09:00:00" +%s)
