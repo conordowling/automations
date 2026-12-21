@@ -38,6 +38,8 @@ trap 'rmdir "$LOCK"' EXIT
 
 export CMUX_SOCKET_PATH
 CMUX_SOCKET_PATH=$(cat "$HOME/Library/Application Support/cmux/last-socket-path" 2>/dev/null)
+# Password mode: launchd jobs authenticate with the Keychain item added by `security add-generic-password -s cmux-socket`.
+export CMUX_SOCKET_PASSWORD="${CMUX_SOCKET_PASSWORD:-$(security find-generic-password -s cmux-socket -w 2>/dev/null)}"
 "$CM" ping >/dev/null 2>&1 || { log "cmux not reachable"; exit 0; }
 # Lines of "[*] ref UUID name"; saved ids are UUIDs (refs from before the switch still match).
 WORKSPACES=$("$CM" list-workspaces --id-format both 2>/dev/null) || { log "workspace list failed"; exit 0; }

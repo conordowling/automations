@@ -23,6 +23,22 @@ force=""; [ "${1:-}" = "--force" ] && force=${2:-}
 
 export CMUX_SOCKET_PATH
 CMUX_SOCKET_PATH=$(cat "$HOME/Library/Application Support/cmux/last-socket-path" 2>/dev/null)
+# Password mode: launchd jobs authenticate with the Keychain item added by `security add-generic-password -s cmux-socket`.
+export CMUX_SOCKET_PASSWORD="${CMUX_SOCKET_PASSWORD:-$(security find-generic-password -s cmux-socket -w 2>/dev/null)}"
+
+# Open the pinned 📥 Inbox workspace once per cmux launch. The socket is recreated each
+# time cmux starts, so its creation time identifies the launch; closing the Inbox later
+# doesn't reopen it until cmux restarts (run `inbox open` by hand for that).
+if [ -z "$force" ] && [ -S "$CMUX_SOCKET_PATH" ] && "$CM" ping >/dev/null 2>&1; then
+  launch=$(stat -f %B "$CMUX_SOCKET_PATH" 2>/dev/null)
+  if [ -n "$launch" ] && [ "$(cat "$STATE_DIR/inbox-launch" 2>/dev/null)" != "$launch" ]; then
+    if "$HOME/.local/bin/inbox" open >/dev/null 2>&1; then
+      echo "$launch" > "$STATE_DIR/inbox-launch"; log "inbox: opened for cmux launch $launch"
+    else
+      log "inbox: open failed, will retry"
+    fi
+  fi
+fi
 
 printf '%s\n' "$SCHEDULE" | while read -r kind start cutoff days; do
   [ -n "$force" ] && [ "$force" != "$kind" ] && continue

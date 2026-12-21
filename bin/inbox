@@ -19,6 +19,8 @@ cmd_open() {
   [ "${1:-}" = "--port" ] && port=$2
   export CMUX_SOCKET_PATH
   CMUX_SOCKET_PATH=$(cat "$HOME/Library/Application Support/cmux/last-socket-path" 2>/dev/null)
+  # Password mode: launchd jobs authenticate with the Keychain item added by `security add-generic-password -s cmux-socket`.
+  export CMUX_SOCKET_PASSWORD="${CMUX_SOCKET_PASSWORD:-$(security find-generic-password -s cmux-socket -w 2>/dev/null)}"
   "$CM" ping >/dev/null 2>&1 || { echo "cmux not reachable" >&2; return 1; }
   local ws
   ws=$("$CM" workspace list 2>/dev/null | awk -v t="$NAME" '{id=$1; if ($1=="*") id=$2; line=$0; sub(/^[* ] *[^ ]+ +/,"",line); sub(/ +\[selected\]$/,"",line); if (line==t) {print id; exit}}')
@@ -81,6 +83,8 @@ PY
   if [ -n "$notify" ]; then
     export CMUX_SOCKET_PATH
     CMUX_SOCKET_PATH=$(cat "$HOME/Library/Application Support/cmux/last-socket-path" 2>/dev/null)
+    # Password mode: launchd jobs authenticate with the Keychain item added by `security add-generic-password -s cmux-socket`.
+    export CMUX_SOCKET_PASSWORD="${CMUX_SOCKET_PASSWORD:-$(security find-generic-password -s cmux-socket -w 2>/dev/null)}"
     "$CM" notify --title "$source: $where" --body "$text" >/dev/null 2>&1
     osascript -e "display notification \"${text//\"/\\\"}\" with title \"$source: $where\"" >/dev/null 2>&1
   fi

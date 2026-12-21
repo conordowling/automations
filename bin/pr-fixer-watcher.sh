@@ -103,6 +103,8 @@ fi
 
 export CMUX_SOCKET_PATH
 CMUX_SOCKET_PATH=$(cat "$HOME/Library/Application Support/cmux/last-socket-path" 2>/dev/null)
+# Password mode: launchd jobs authenticate with the Keychain item added by `security add-generic-password -s cmux-socket`.
+export CMUX_SOCKET_PASSWORD="${CMUX_SOCKET_PASSWORD:-$(security find-generic-password -s cmux-socket -w 2>/dev/null)}"
 
 FIRST_RUN=0; [ -f "$STATE_DIR/baselined" ] || [ -n "$ONLY" ] || FIRST_RUN=1
 
