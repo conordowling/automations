@@ -128,6 +128,8 @@ footer { color: var(--muted); font-size: 13px; display: flex; flex-direction: co
 .pcards { display: flex; flex-direction: column; gap: 12px; }
 .pcard { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 14px; display: grid; grid-template-columns: minmax(0, 1fr) 22px; gap: 8px; }
 .pcard .t { font-weight: 600; }
+.pcard .refs { margin-top: 6px; font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.pcard .refs a { font-family: var(--font-mono); }
 .pcard .settle { color: var(--warn); font-size: 13px; margin-top: 6px; }
 .pcard.done > :not(.tick) { opacity: 0.5; }
 .pcard.launched { border-color: var(--good); }
@@ -199,6 +201,7 @@ footer { color: var(--muted); font-size: 13px; display: flex; flex-direction: co
         <div class="t">Sample: fix the README nit on k-repo #123</div>
         <div class="note">klaviyo/k-repo, branch <span class="mono">conordowling/your-pr-branch</span>. Draft PR. Simple fix: the agent pushes it.</div>
         <div class="note"><b>Verified:</b> what you checked (the failing check and its cause, or the thread text and who wrote it).</div>
+        <div class="refs"><span>Refs:</span><a href="https://linear.app/klaviyo/issue/PERS-1234">PERS-1234</a><a href="https://github.com/klaviyo/k-repo/pull/123">k-repo #123</a></div>
         <code class="cmd" contenteditable="plaintext-only">Goal: ...
 Scope: ...
 Done when: ...</code>
