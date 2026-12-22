@@ -173,12 +173,24 @@ details.fold > summary { cursor: pointer; font-size: 11px; text-transform: upper
 .proposal .note { margin-top: 6px; font-size: 12px; color: var(--muted); }
 .proposal .note.err { color: var(--red); }
 .prio-high { color: var(--red); } .prio-medium { color: var(--amber); } .prio-low { color: var(--muted); }
+.briefs-page { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 12px; align-items: start; }
+.brief-list { display: flex; flex-direction: column; gap: 6px; }
+.brief-item { all: unset; cursor: pointer; display: block; background: var(--card); border: 1px solid var(--line);
+  border-radius: 8px; padding: 8px 10px; }
+.brief-item:hover { border-color: var(--accent); }
+.brief-item.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.brief-item b { display: block; font-variant-numeric: tabular-nums; }
+.brief-item span { color: var(--muted); font-size: 12px; }
+.brief-frame { width: 100%; height: calc(100vh - 120px); min-height: 480px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--card); }
+@media (max-width: 800px) { .briefs-page { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
 <div id="banner">Reconnecting to the inbox server…</div>
 <header>
   <h1>📥 Inbox</h1>
+  <button class="btn" id="briefs-nav" title="Morning briefs and their prompts">🌅 Briefs</button>
   <span class="count" id="c-needs"></span>
   <span class="count" id="c-ready"></span>
   <span class="count" id="c-reviews"></span>
@@ -489,6 +501,9 @@ function renderBrain(b) {
 // View state lives in the URL hash (#lane=ready), so a reload keeps it.
 let pendingCard = null;
 function currentLane() { return new URLSearchParams(location.hash.slice(1)).get("lane"); }
+function currentPage() { return new URLSearchParams(location.hash.slice(1)).get("page"); }
+function currentBriefDate() { return new URLSearchParams(location.hash.slice(1)).get("date"); }
+function openBriefs(date) { location.hash = date ? `page=briefs&date=${date}` : "page=briefs"; }
 function currentItem() { return new URLSearchParams(location.hash.slice(1)).get("item"); }
 function openItem(key) { location.hash = `item=${encodeURIComponent(key)}`; }
 function openLane(id, cardKey) {
@@ -505,7 +520,7 @@ window.addEventListener("hashchange", () => {
 document.addEventListener("keydown", (ev) => {
   if (ev.key !== "Escape" || (ev.target.closest && ev.target.closest("textarea, select"))) return;
   if (currentItem()) history.length > 1 ? history.back() : closeLane();
-  else if (currentLane()) closeLane();
+  else if (currentLane() || currentPage()) closeLane();
 });
 
 // Linear's export embeds mentions as <issue … label="PERS-1" href="…" /> and marks cut-off
@@ -693,6 +708,34 @@ function setCount(id, n, label, hot) {
   e.classList.toggle("hot", hot && n > 0);
 }
 
+// The morning briefs page: the list of briefs on the left, the chosen one on the right. The brief is
+// served by this server (/brief/<date>.html), so its launch buttons work and its launched state survives reloads.
+function renderBriefs(s, main) {
+  const briefs = s.briefs || [];
+  const date = currentBriefDate() && briefs.find(b => b.date === currentBriefDate()) ? currentBriefDate() : briefs[0]?.date;
+  let page = main.querySelector(".briefs-page");
+  if (!page) {
+    main.className = "";
+    page = el("div", { class: "briefs-page" }, el("div", { class: "brief-list" }), el("div", { class: "brief-view" }));
+    main.replaceChildren(el("div", { class: "lanebar" }, button("← Board", "Back to the board (Esc)", closeLane),
+      el("h2", { text: "🌅 Morning briefs", title: "Back to the board", onclick: closeLane })), page);
+  }
+  const list = page.querySelector(".brief-list");
+  list.replaceChildren(...briefs.map(b => el("button", { class: `brief-item${b.date === date ? " sel" : ""}`, onclick: () => openBriefs(b.date) },
+    el("b", { text: b.date }), el("span", { text: `${b.morning} morning · ${b.overnight} overnight · ${b.launched} launched` }))));
+  if (!briefs.length) list.append(el("div", { class: "empty", text: "No briefs yet." }));
+  const view = page.querySelector(".brief-view"), cur = briefs.find(b => b.date === date);
+  if (!cur) { view.replaceChildren(); return; }
+  const src = `/brief/${cur.date}.html?v=${cur.mtime}`;
+  let frame = view.querySelector("iframe");
+  // Only reload the frame when the brief itself changed: a launch changes the list, not the file.
+  if (!frame || frame.dataset.date !== cur.date || frame.dataset.mtime !== String(cur.mtime)) {
+    frame = el("iframe", { class: "brief-frame", src, title: `Morning brief ${cur.date}` });
+    frame.dataset.date = cur.date; frame.dataset.mtime = String(cur.mtime);
+    view.replaceChildren(frame);
+  }
+}
+
 let lastState = null;
 function render(s) {
   lastState = s;
@@ -712,6 +755,7 @@ function render(s) {
   renderBrain(s.brain);
 
   const main = document.getElementById("main");
+  if (currentPage() === "briefs") { renderBriefs(s, main); return; }
   const items = (id) => id === "reviews" ? s.reviews : id === "proposals" ? s.brain.proposals : (by[id] || []);
   const fullCard = (id, it) => id === "reviews" ? reviewCard(it) : id === "proposals" ? proposalCard(it, s) : card(it);
   const miniFor = (id, it) => id === "reviews" ? miniReview(it) : id === "proposals" ? miniProposal(it) : miniCard(it, id);
@@ -794,6 +838,7 @@ async function poll() {
 poll.now = () => { clearTimeout(poll.timer); poll(); };
 poll();
 document.getElementById("brain").addEventListener("click", () => { brainOpen = !brainOpen; lastState && render(lastState); });
+document.getElementById("briefs-nav").addEventListener("click", () => openBriefs());
 document.getElementById("readall").addEventListener("click", (ev) => act("read", { all: true }, ev.target));
 document.getElementById("linear-refresh").addEventListener("click", (ev) => act("refresh-linear", {}, ev.target));
 setInterval(() => lastState && render(lastState), 60e3);  // keep "5m ago" labels current

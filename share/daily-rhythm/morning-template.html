@@ -1,5 +1,7 @@
 <title>Morning Brief</title>
 <meta name="claude:viewport-fit-sides" content="cover">
+<meta name="inbox-token" content="__INBOX_TOKEN__">
+<meta name="inbox-launched" content="__INBOX_LAUNCHED__">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
 <style>
 /* Layout: single reading column. Today's outcomes, day plan timeline, Slack asks, then PR table, Linear by status, small footer notes. */
@@ -121,6 +123,27 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (max-width: 480px) { .plan li:has(.tick) { grid-template-columns: 1fr auto 22px; } .plan .tick { grid-row: 2; } }
 footer { color: var(--muted); font-size: 13px; display: flex; flex-direction: column; gap: 4px; border-top: 1px solid var(--line); padding-top: 16px; }
 @media (max-width: 480px) { .col li { grid-template-columns: 1fr; gap: 0; } }
+
+/* Prompt cards (Morning prompts and Overnight queue): pick which to run, then launch from the report. */
+.pcards { display: flex; flex-direction: column; gap: 12px; }
+.pcard { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 14px; display: grid; grid-template-columns: minmax(0, 1fr) 22px; gap: 8px; }
+.pcard .t { font-weight: 600; }
+.pcard .settle { color: var(--warn); font-size: 13px; margin-top: 6px; }
+.pcard.done > :not(.tick) { opacity: 0.5; }
+.pcard.launched { border-color: var(--good); }
+.cmd { display: block; margin: 8px 0 0; padding: 10px 12px; background: var(--idle-bg); border: 1px solid var(--line); border-radius: 6px; font-family: var(--font-mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cmd:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.pickrow { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; font-size: 13px; }
+.pickrow label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 500; }
+.pickrow input { accent-color: var(--accent); width: 16px; height: 16px; }
+.pickrow .status { color: var(--muted); }
+.pickrow .status.ok { color: var(--good); }
+.pickrow .status.err { color: var(--bad); }
+.launchbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; font-size: 13px; }
+.launchbar button { font: inherit; font-weight: 500; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--fg); cursor: pointer; }
+.launchbar button.go { background: var(--accent); border-color: var(--accent); color: #fff; }
+.launchbar button:disabled { opacity: 0.45; cursor: not-allowed; }
+.launchbar .msg { color: var(--muted); }
 </style>
 
 <div class="wrap" data-day="2026-11-17">
@@ -168,6 +191,21 @@ footer { color: var(--muted); font-size: 13px; display: flex; flex-direction: co
     <ul class="wontfit"><li data-task="pers-2657"><span>Won't fit today: PERS-2657 reusable DynamoDB client (idle since 10-20). Suggest Thursday morning, which has a 3h free block.</span></li></ul>
   </section>
 
+  <section data-launch-group="morning">
+    <h2>Morning prompts <span class="tally" data-tally=".pcards.morning"></span></h2>
+    <p class="note" style="margin:0 0 10px">Quick, shovel-ready work to start now. Tick the ones you want, edit a prompt if needed, then launch. Each opens in its own worktree and commits locally only.</p>
+    <div class="pcards morning">
+      <div class="pcard" data-task="am-sample-fix" data-launch="morning" data-push="true" data-repo="k-repo" data-branch="conordowling/your-pr-branch" data-title="Sample: fix the nit on PR #123"><div>
+        <div class="t">Sample: fix the README nit on k-repo #123</div>
+        <div class="note">klaviyo/k-repo, branch <span class="mono">conordowling/your-pr-branch</span>. Draft PR. Simple fix: the agent pushes it.</div>
+        <div class="note"><b>Verified:</b> what you checked (the failing check and its cause, or the thread text and who wrote it).</div>
+        <code class="cmd" contenteditable="plaintext-only">Goal: ...
+Scope: ...
+Done when: ...</code>
+      </div></div>
+    </div>
+  </section>
+
   <section>
     <h2>Slack · since yesterday 09:00</h2>
     <div class="cols">
@@ -180,6 +218,22 @@ footer { color: var(--muted); font-size: 13px; display: flex; flex-direction: co
         <li class="slack"><span class="src">#proj-prism-sms-content-personalization</span><span class="ti">Quiet apart from deploy notices.</span></li>
       </ul></div>
     </div>
+  </section>
+
+  <section data-launch-group="overnight">
+    <h2>Overnight queue <span class="tally" data-tally=".pcards.overnight"></span></h2>
+    <p class="note" style="margin:0 0 10px">Long-running exploratory work only: research, audits, scoping, spikes. Launch during the queue-pm block; read the results in the morning. Quick fixes belong in Morning prompts.</p>
+    <div class="pcards overnight">
+      <div class="pcard" data-task="queue-sample" data-launch="overnight" data-repo="k-repo" data-title="Sample: scope PERS-1234"><div>
+        <div class="t">Sample: scope PERS-1234</div>
+        <div class="note"><b>Verified:</b> what the ticket says and what exists in the code today.</div>
+        <code class="cmd" contenteditable="plaintext-only">Goal: ...
+Done when: a written findings file and a recommended plan exist.</code>
+        <div class="settle">Settle first: ...</div>
+      </div></div>
+    </div>
+    <h2 style="margin-top:20px">Not for overnight</h2>
+    <ul class="wontfit"><li><span>Rejected candidate and why (quick fix to do yourself or in Morning prompts, due today, or too ambiguous).</span></li></ul>
   </section>
 
   <section>
@@ -273,5 +327,91 @@ footer { color: var(--muted); font-size: 13px; display: flex; flex-direction: co
     li.appendChild(box);
   });
   items.forEach(function (li) { render(li.dataset.task, load(li.dataset.task)); });
+})();
+</script>
+
+<script>
+/* Launcher: a pick box and a status line on every [data-launch] card, plus a bar per
+   [data-launch-group] section. Launch POSTs the card's prompt (the visible, editable .cmd text)
+   to the inbox server, which opens it in its own cmux workspace and worktree. It only works when
+   the brief is opened through the inbox (http://localhost:8765/brief/...); from a file it can
+   only copy the prompts. */
+(function () {
+  var meta = document.querySelector('meta[name="inbox-token"]');
+  var token = meta ? meta.content : '';
+  var live = location.protocol === 'http:' && token && token.indexOf('__INBOX') !== 0;
+  var day = document.querySelector('.wrap').dataset.day;
+  var launchedMeta = document.querySelector('meta[name="inbox-launched"]');
+  var launched = {};
+  try { launched = JSON.parse(launchedMeta ? launchedMeta.content : '{}') || {}; } catch (e) { launched = {}; }
+  document.querySelectorAll('[data-launch-group]').forEach(function (sec) {
+    var cards = Array.prototype.slice.call(sec.querySelectorAll('[data-launch]'));
+    if (!cards.length) return;
+    var bar = document.createElement('div');
+    bar.className = 'launchbar';
+    bar.innerHTML = '<button type="button" class="go"></button><button type="button" class="all">Select all</button>' +
+      '<button type="button" class="copy">Copy selected</button><span class="msg"></span>';
+    var anchor = sec.querySelector('.note') || sec.querySelector('h2');
+    anchor.insertAdjacentElement('afterend', bar);
+    var go = bar.querySelector('.go'), all = bar.querySelector('.all'), copy = bar.querySelector('.copy'), msg = bar.querySelector('.msg');
+    var boxes = cards.map(function (c) {
+      var row = document.createElement('div');
+      row.className = 'pickrow';
+      row.innerHTML = '<label><input type="checkbox" class="pick"> Run this</label><span class="status"></span>';
+      c.querySelector('.cmd').insertAdjacentElement('afterend', row);
+      var done = launched[c.dataset.task];
+      if (done) {
+        c.classList.add('launched');
+        row.querySelector('.pick').disabled = true;
+        var st0 = row.querySelector('.status');
+        st0.className = 'status ok';
+        st0.textContent = 'launched ' + (done.at || '').slice(11, 16) + ' UTC · ' + (done.workspace || '');
+      }
+      return row.querySelector('.pick');
+    });
+    function picked() { return cards.filter(function (c, i) { return boxes[i].checked && !c.classList.contains('launched'); }); }
+    function refresh() {
+      var n = picked().length;
+      go.textContent = 'Launch selected (' + n + ')';
+      go.disabled = !live || !n;
+      go.title = live ? '' : 'Open this brief through the inbox (brief-open) to launch';
+      copy.disabled = !n;
+      if (!live) msg.textContent = 'Launch is off: this page is not served by the inbox. You can still copy prompts.';
+    }
+    boxes.forEach(function (b) { b.addEventListener('change', refresh); });
+    all.addEventListener('click', function () {
+      var on = picked().length < cards.filter(function (c) { return !c.classList.contains('launched'); }).length;
+      cards.forEach(function (c, i) { if (!c.classList.contains('launched')) boxes[i].checked = on; });
+      refresh();
+    });
+    copy.addEventListener('click', function () {
+      var text = picked().map(function (c) { return '## ' + c.dataset.title + '\n' + c.querySelector('.cmd').textContent; }).join('\n\n');
+      (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(
+        function () { msg.textContent = 'Copied.'; }, function () { msg.textContent = 'Copy failed; select the prompt text instead.'; });
+    });
+    function launch(c) {
+      var st = c.querySelector('.status');
+      st.className = 'status'; st.textContent = 'starting…';
+      return fetch('/api/brief-launch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Inbox-Token': token },
+        body: JSON.stringify({ day: day, kind: c.dataset.launch, id: c.dataset.task, title: c.dataset.title || '',
+          repo: c.dataset.repo || null, branch: c.dataset.branch || null, push: c.dataset.push === 'true', prompt: c.querySelector('.cmd').textContent })
+      }).then(function (r) { return r.json(); }).then(function (j) {
+        st.textContent = j.message;
+        if (j.ok) { st.className = 'status ok'; c.classList.add('launched'); c.querySelector('.pick').disabled = true; }
+        else st.className = 'status err';
+      }, function () { st.className = 'status err'; st.textContent = 'inbox not reachable'; });
+    }
+    go.addEventListener('click', function () {
+      var todo = picked();
+      go.disabled = true;
+      todo.reduce(function (p, c) { return p.then(function () { return launch(c); }); }, Promise.resolve()).then(function () {
+        msg.textContent = 'Opened in cmux. Check the 🌅 / 🌙 workspace groups.';
+        refresh();
+      });
+    });
+    refresh();
+  });
 })();
 </script>

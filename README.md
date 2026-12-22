@@ -15,6 +15,25 @@ the PR watchers. Each one opens a Claude session in a cmux workspace.
 | `brain-tick` | every 20 min when I'm at the machine, skipped when the inbox hasn't changed: Brain, a headless Claude session with no tools, reads the inbox and proposes what to do next, shown in the inbox's 🧠 strip and Proposals lane. It never does the work itself. Accepting, rejecting, snoozing and marking done are buttons on the proposal cards; marking done is checked first by `bin/brain-verify.sh`, a read-only Haiku session (transcripts in `~/.local/state/brain/runs`, log in `~/.local/state/inbox/brain-verify.log`). Tick transcripts are in `~/.local/state/brain/runs`, its standing instructions in `~/.local/state/brain/brain.md`. Design in `docs/plans/2026-12-02-brain-design.md` | `bin/brain-tick.sh` |
 | `automations-sync` | whenever this repo changes | `install.sh --sync` |
 
+## Launching prompts from the morning brief
+
+The brief has a **Morning prompts** section (quick, shovel-ready work to start now) and an
+**Overnight queue** (long-running exploratory work). Each prompt is a card with an editable prompt
+box. Tick the ones you want and press **Launch selected**: the inbox server opens each in its own
+cmux workspace (🌅 Morning prompts / 🌙 Overnight groups), in a fresh worktree
+(`~/.local/share/inbox/worktrees/brief-<repo>-<id>`, branch `brief/<id>`, off the card's branch),
+with a footer that forbids posting, merging and editing GitHub, Linear and Slack. Overnight prompts commit locally only. A morning prompt marked simple (`data-push`) may also push to the card's own PR branch (`conordowling/` or `conor/` only; `--force-with-lease` only after a rebase) when its checks pass. Cards without a repo
+run in `~/Klaviyo/Repos` with no worktree and write findings only.
+
+- The inbox has a **🌅 Briefs** page (button in the header, `#page=briefs`): a list of the briefs on disk with prompt and launch counts, and the chosen brief shown in place. Launches are remembered in `~/.local/state/inbox/brief-launches.json`, so a card stays marked as launched after a reload.
+- `brief-open` opens the brief through `http://localhost:8765/brief/<date>.html` when the inbox is up,
+  which serves the file same-origin with the action token. Opened as a plain file, the launch buttons
+  are off and only **Copy selected** works.
+- Set `INBOX_OVERNIGHT_CLAUDE_FLAGS` / `INBOX_MORNING_CLAUDE_FLAGS` in the inbox-server's environment to
+  pass flags to `claude` (e.g. `--permission-mode acceptEdits`). Unset, the sessions use your normal
+  permission prompts, so an unattended overnight run can stall on the first command it isn't allowed.
+- After editing `bin/inbox-server.py`, restart it: `launchctl kickstart -k gui/$(id -u)/com.conordowling.inbox-server`.
+
 ## Install
 
 ```sh
